@@ -1,0 +1,6 @@
+interface:
+  display_name: "Team Codex"
+  short_description: "Read and update a shared lab research thread"
+  default_prompt: "Use $team-codex to summarize recent activity in my linked research thread."
+policy:
+  allow_implicit_invocation: false

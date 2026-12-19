@@ -1,0 +1,5 @@
+# Dedicated HTTPS site. Replace the hostname here and in lab.env.
+lab.example.edu {
+	# Preserve the browser's Host. Only this proxy should face the network.
+	reverse_proxy 127.0.0.1:4622
+}

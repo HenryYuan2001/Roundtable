@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "team-codex",
+  "version": "0.8.0",
+  "description": "Read a linked Team Codex research thread, share a lab update, or request a group-funded model run.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Team Codex",
+        "shortDescription": "Read and update your lab’s research thread.",
+        "developerName": "Team Codex contributors",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "Use Team Codex to summarize recent activity in my linked research thread."
+        ]
+      }
+    }
+  }
+}

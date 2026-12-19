@@ -1,0 +1,20 @@
+[
+  {
+    "model": "gpt-6.3-astra",
+    "efforts": ["low", "medium", "high", "xhigh", "max"],
+    "defaultEffort": "high",
+    "rates": {"input": 8, "cached": 0.4, "output": 40}
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "efforts": ["low", "medium", "high", "xhigh", "max"],
+    "defaultEffort": "medium",
+    "rates": {"input": 2, "cached": 0.1, "output": 10}
+  },
+  {
+    "model": "gpt-6.1-terra",
+    "efforts": ["low", "medium", "high", "xhigh", "max"],
+    "defaultEffort": "medium",
+    "rates": {"input": 1, "cached": 0.05, "output": 5}
+  }
+]

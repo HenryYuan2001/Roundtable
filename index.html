@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' blob:; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Roundtable · Research lab</title>
+<link rel="icon" href="src/lab-mark.svg">
+<link rel="stylesheet" href="src/harness.css">
+<link rel="stylesheet" href="src/demo.css">
+<link rel="stylesheet" href="src/transfer.css">
+<script src="src/panels.js" defer></script>
+</head>
+<body>
+<div id="tc-room" aria-label="Roundtable">
+  <section class="signin" aria-label="Sign in" hidden>
+    <div class="welcome">
+      <div class="wordmark"><img src="src/lab-mark.svg" width="27" height="27" alt="">Roundtable</div>
+      <h1>Join your lab</h1>
+      <p>Choose the Google account invited to your research group.</p>
+      <button data-do="login"><img width="180" height="40" alt="Sign in with Google"></button>
+      <p class="loginError" role="alert" hidden></p>
+      <div class="quiet">Only your identity and email are requested. No personal API key is needed.</div>
+    </div>
+  </section>
+  <div class="shell" hidden>
+    <aside class="rail" aria-label="Research library">
+      <div class="brand bar"><img src="src/lab-mark.svg" width="27" height="27" alt="">Roundtable<button class="iconButton" data-do="hideNav" aria-label="Collapse sidebar"><span class="ic" data-i="panel"></span></button></div>
+      <button class="row new" data-do="new"><span class="ic" data-i="new"></span><span>New research</span></button>
+      <button class="row bring" data-do="import"><span class="ic" data-i="bring"></span>Import chat</button>
+      <div class="find"><span class="ic" data-i="search"></span><input type="search" placeholder="Search research" aria-label="Search research or members" maxlength="100"></div>
+      <button class="row membersButton" data-do="members"><span class="ic" data-i="users"></span>Lab members<span class="memberTotal"></span></button>
+      <div class="tabs"><button data-filter="all" aria-pressed="true">All research</button><button data-filter="mine" aria-pressed="false">Mine</button></div>
+      <button class="filterTag" data-do="all" hidden></button>
+      <div class="threads"></div>
+      <div class="grow"></div>
+      <div class="footbar"><div class="tag quiet"><span class="status" role="status">Connecting…</span></div>
+        <button class="iconButton" data-do="appearance" aria-label="Appearance settings" title="Appearance"><span class="ic" data-i="settings"></span></button>
+      </div>
+      <button class="footer" data-do="members"><span class="av owner"></span><span class="grow"><span class="currentName"></span><small class="quiet">Research workspace</small></span><span class="ic" data-i="down"></span></button>
+      <div class="grip leftGrip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize research library"></div>
+    </aside>
+    <nav class="miniRail" aria-label="Workspace tools">
+      <button class="iconButton" data-do="showNav" aria-label="Open research library"><span class="ic" data-i="panel"></span></button>
+      <button class="iconButton" data-do="new" aria-label="New research"><span class="ic" data-i="new"></span></button>
+      <button class="iconButton" data-do="import" aria-label="Import chat"><span class="ic" data-i="bring"></span></button>
+      <button class="iconButton" data-do="members" aria-label="Members"><span class="ic" data-i="users"></span></button>
+      <div class="grow"></div>
+      <button class="iconButton" data-do="appearance" aria-label="Appearance"><span class="ic" data-i="settings"></span></button>
+    </nav>
+    <div class="workspace">
+      <div class="head bar">
+        <button class="iconButton leftOpen" aria-label="Expand sidebar" data-do="showNav"><span class="ic" data-i="panel"></span></button>
+        <div class="grow"><strong class="topic"></strong><div class="byline"></div></div>
+        <button class="roster" data-do="members" aria-label="Lab members"></button>
+        <button class="iconButton shareHead" data-do="share" aria-label="Copy thread link" title="Copy thread link"><span class="ic" data-i="link"></span></button>
+        <button class="iconButton headSettings" data-do="appearance" aria-label="Settings"><span class="ic" data-i="settings"></span></button>
+        <button class="discuss" data-do="toggle" aria-controls="tc-discuss"><span class="ic" data-i="right"></span><span class="toggleLabel">Discussion</span></button>
+      </div>
+      <div class="error" role="alert" hidden></div>
+      <div class="hold" role="status" hidden></div>
+      <div class="columns">
+        <section class="main" aria-label="Shared research conversation">
+          <nav class="views" aria-label="Thread views">
+            <button data-tab="chat" aria-pressed="true">Chat</button>
+            <button data-tab="files" aria-pressed="false">Files <span class="numFiles"></span></button>
+            <button data-tab="forks" aria-pressed="false">Forks <span class="numForks"></span></button>
+            <div class="grow"></div>
+            <span class="environment" role="status" hidden></span>
+            <button class="export" data-do="transferOut" title="Export or continue in another app" aria-label="Export conversation"><span class="ic" data-i="download"></span><span>Export</span></button>
+          </nav>
+          <div class="secondary" hidden>
+            <section class="projectPane" aria-label="Project files" hidden>
+              <div class="bar">
+                <h2 class="grow">Project files</h2>
+                <button class="primary upload" data-do="upload" disabled><span class="ic" data-i="download"></span>Upload files</button>
+                <input type="file" multiple hidden id="project-upload">
+              </div>
+              <p class="projectHint"></p>
+              <div class="fileNotice quiet" role="status"></div>
+              <div class="projectList"></div>
+              <div class="fileUsage quiet"></div>
+            </section>
+            <div class="sideItems"></div>
+          </div>
+          <div class="lineage" hidden></div>
+          <div class="log" aria-live="polite" aria-relevant="additions"></div>
+          <div class="latest" hidden>
+            <button class="iconButton" data-do="latest" aria-label="Jump to latest message" title="Jump to latest message"><span class="ic" data-i="down"></span></button>
+          </div>
+          <div class="compose">
+            <div id="draft-hint" role="status" hidden></div>
+            <div class="quotes"></div>
+            <textarea class="question" rows="1" maxlength="20000" aria-label="Research question" aria-describedby="draft-hint" placeholder="Ask a follow-up…"></textarea>
+            <div class="toolrow">
+              <div class="pickerBar">
+                <button class="selectModel" data-choice="model" aria-expanded="false" aria-controls="model-menu" aria-label="Choose model" disabled><span class="ic" data-i="model"></span><span class="model">Local demo</span><span class="chevron ic" data-i="down" hidden></span></button>
+                <button class="selectEffort" data-choice="reasoningEffort" aria-expanded="false" aria-controls="model-menu" aria-label="Choose reasoning effort" hidden><span class="effort"></span><span class="chevron ic" data-i="down"></span></button>
+              </div>
+              <div class="grow"></div><span class="inbox"><span class="ic" data-i="users"></span>Shared</span><button class="send" data-do="ask" aria-label="Submit to shared thread"><span class="ic" data-i="up"></span></button>
+            </div>
+            <div id="model-menu" class="modelMenu" role="group" hidden></div>
+          </div>
+          <details class="spend">
+            <summary><span class="ic" data-i="meter"></span><span class="costLabel">Simulated</span> · Turn <b id="cost-turn">$0.0000</b> <span>Lab <b id="cost-group">$0.0000</b></span></summary>
+            <div class="cost-line">This thread <b id="cost-thread"></b></div>
+            <div class="cost-line">My usage across the lab <b id="cost-user"></b></div>
+            <div class="quiet explanation">Illustrative rates and usage. No model calls or real charges.</div>
+            <div class="quiet priceLine" hidden></div>
+            <div class="quiet limit" hidden></div>
+          </details>
+        </section>
+        <aside class="room" id="tc-discuss" aria-label="Lab discussion">
+          <div class="grip rightGrip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize discussion"></div>
+          <div class="team"><span class="ic" data-i="chat"></span><strong>Lab discussion</strong><span class="grow"></span><button class="iconButton" data-do="toggle" aria-label="Close discussion"><span class="ic" data-i="close"></span></button></div>
+          <div class="asideHint">Messages stay here unless you quote them.</div>
+          <div class="notes" aria-live="polite"></div>
+          <div class="compose">
+            <textarea class="say" rows="1" maxlength="2000" aria-label="Message lab members" placeholder="Message the lab…"></textarea>
+            <div class="toolrow"><span class="av owner"></span><span class="currentName"></span><div class="grow"></div><button class="send" data-do="post" aria-label="Send to members"><span class="ic" data-i="up"></span></button></div>
+          </div>
+        </aside>
+      </div>
+      <div class="compactMark quiet"><span class="currentName"></span> · <span class="status">Connecting…</span></div>
+    </div>
+  </div>
+  <dialog class="people" aria-labelledby="people-title">
+    <div class="dialogHead"><strong class="grow" id="people-title">Lab members</strong><button data-do="dismiss" class="iconButton" aria-label="Close member list"><span class="ic" data-i="close"></span></button></div>
+    <p class="quiet">Select a member to browse their research.</p>
+    <div class="memberList"></div>
+    <button class="link" data-do="share">Copy thread link</button>
+    <div class="addMember" hidden>
+      <label for="new-name">Add a demo member</label>
+      <div><input id="new-name" placeholder="Display name" maxlength="48"><button class="primary" data-do="add">Add</button></div>
+      <small class="quiet">Use the arrow beside a name to join in another tab.</small>
+    </div>
+    <button class="link" data-do="logout" hidden>Sign out</button>
+    <p class="problem" role="alert" hidden></p>
+  </dialog>
+  <dialog class="start" aria-labelledby="start-title">
+    <div class="dialogHead"><strong class="grow" id="start-title">New research</strong><button data-do="dismiss" class="iconButton" aria-label="Close dialog"><span class="ic" data-i="close"></span></button></div>
+    <p class="quiet subtitle"></p>
+    <label for="new-title">Research title</label>
+    <input id="new-title" placeholder="Name your research" maxlength="88">
+    <button class="bringInline" data-do="import"><span class="ic" data-i="bring"></span>Import an existing chat</button>
+    <div class="buttons"><button data-do="dismiss">Cancel</button><button class="primary" data-do="create">Create</button></div>
+    <p class="problem" role="alert" hidden></p>
+  </dialog>
+  <dialog class="appearance" aria-labelledby="appearance-title">
+    <div class="dialogHead"><strong id="appearance-title" class="grow">Appearance</strong><button class="iconButton" data-do="dismiss" aria-label="Close"><span class="ic" data-i="close"></span></button></div>
+    <label>Theme</label>
+    <div class="choices"><button data-theme="light"><span class="ic" data-i="sun"></span>Light</button><button data-theme="dark"><span class="ic" data-i="moon"></span>Dark</button><button data-theme="system"><span class="ic" data-i="screen"></span>System</button></div>
+    <label for="fontSize">Conversation text <output for="fontSize"></output></label>
+    <input type="range" min="12" max="22" step="1" id="fontSize">
+    <label for="readingWidth">Reading width</label>
+    <select id="readingWidth"><option value="standard">Standard</option><option value="wide">Wide</option></select>
+    <p class="quiet">Drag a panel edge to resize it. Your preferences stay on this device.</p>
+    <div class="buttons"><button data-do="resetAppearance">Restore defaults</button><button class="primary" data-do="dismiss">Done</button></div>
+  </dialog>
+  <dialog class="transfer" aria-labelledby="transfer-heading" autocomplete="off">
+    <div class="dialogHead"><strong id="transfer-heading" class="grow">Import chat</strong><button data-x="close" class="iconButton" aria-label="Close transfer"><span class="ic" data-i="close"></span></button></div>
+    <div class="transferView"></div>
+    <p class="transferError" role="alert" hidden></p>
+    <div class="transferFoot"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</div>
+<script src="src/vendor/markdown-it.umd.min.js" defer></script>
+<script src="src/vendor/katex.min.js" defer></script>
+<script src="src/math.js" defer></script>
+<script src="src/transcript.js" defer></script>
+<script src="src/library.js" defer></script>
+<script src="src/transfer.js" defer></script>
+<script src="src/demo.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "roundtable",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "start:google": "node server.js --google"
+  },
+  "dependencies": {
+    "google-auth-library": "11.4.1"
+  }
+}

@@ -1,0 +1,35 @@
+[Unit]
+Description=Roundtable lab workspace
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=team-codex
+Group=team-codex
+WorkingDirectory=/opt/team-codex
+EnvironmentFile=/etc/team-codex/lab.env
+ExecStartPre=/usr/bin/node /opt/team-codex/server.js --google --check
+ExecStart=/usr/bin/node /opt/team-codex/server.js --google
+StateDirectory=team-codex
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=30
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

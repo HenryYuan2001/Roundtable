@@ -1,0 +1,209 @@
+'use strict'
+// Offline integration with a real Codex bundle. Only a fake key, synthetic
+// research files and a scripted loopback model are used.
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs'), path=require('node:path'), http=require('node:http'), zlib=require('node:zlib')
+const cp=require('node:child_process')
+const {once}=require('node:events')
+const {ProjectFiles}=require('../src/project-files')
+const {createLiveProvider}=require('../src/lab-config')
+
+const binary=process.env.TEAM_CODEX_TEST_CLI && fs.realpathSync.native(process.env.TEAM_CODEX_TEST_CLI)
+test('native research executor isolates Python, resumes, searches and forks',
+ {timeout:120000,skip:!binary || process.platform!=='linux'},async t=>{
+ const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'test-research-'))
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+ const fake='offline-credential-test-unique-4141919'
+ let seq=0,searches=0,failure
+ const queue=[]
+ let reviewing=false,waited=false,reviewed=false,ranCheck=false
+function output(request,res){
+ const i=++seq
+ let answer
+ const last=request.input.at(-1)
+ if (reviewing && last.type==='function_call_output' && !waited) {
+   waited=true
+   answer={name:'wait_agent',args:{timeout_ms:10000}}
+ } else if (reviewing && last.type==='custom_tool_call_output') {
+   assert.ok(JSON.stringify(last.output).includes('isolated-child-confirmed'))
+   reviewed=true
+   answer={text:'The branch result is correct.'}
+ } else if (reviewing && !ranCheck && last.type!=='function_call_output') {
+   ranCheck=true
+   answer=command(`python3 - <<'PY'
+from pathlib import Path
+import socket
+assert Path.cwd() == Path('/workspace') and socket.gethostname() == 'research'
+assert Path('result.txt').read_text().strip() == '8'
+print('isolated-child-confirmed')
+PY`)
+ } else {
+   answer=queue.shift()
+   if(!answer)throw Error('Unexpected model call')
+   if(answer.name==='spawn_agent')reviewing=true
+ }
+ if (answer.check) answer.check(JSON.stringify(request.input))
+ const usage={input_tokens:100+i,input_tokens_details:{cached_tokens:0},output_tokens:10+i,output_tokens_details:{reasoning_tokens:0},total_tokens:110+2*i}
+
+ const response={id:'resp_local_'+i,object:'response',created_at:Math.floor(Date.now()/1000),model:request.model,status:'in_progress',output:[]}
+ res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'close'})
+ let n=0
+ const emit=(type,data)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,sequence_number:n++,...data})+'\n\n')
+ emit('response.created',{response})
+ let item
+ if(answer.name){
+  const base={type:'function_call',id:'fc_'+i,call_id:'call_'+i,namespace:answer.namespace||'collaboration',name:answer.name,status:'in_progress',arguments:''}
+  const args=JSON.stringify(answer.args)
+  emit('response.output_item.added',{output_index:0,item:base})
+  emit('response.function_call_arguments.delta',{output_index:0,item_id:base.id,delta:args})
+  emit('response.function_call_arguments.done',{output_index:0,item_id:base.id,arguments:args})
+  item={...base,arguments:args,status:'completed'}
+ }else if(answer.custom){
+ const base={type:'custom_tool_call',id:'ctc_'+i,call_id:'call_'+i,namespace:'functions',name:'exec',status:'in_progress',input:''}
+ emit('response.output_item.added',{output_index:0,item:base})
+ emit('response.custom_tool_call_input.delta',{output_index:0,item_id:base.id,delta:answer.custom})
+ emit('response.custom_tool_call_input.done',{output_index:0,item_id:base.id,input:answer.custom})
+ item={...base,input:answer.custom,status:'completed'}
+ }else{
+  const added={type:'message',id:'msg_'+i,role:'assistant',phase:'final_answer',status:'in_progress',content:[]}
+  const part={type:'output_text',text:answer.text,annotations:[]}
+  item={...added,status:'completed',content:[part]}
+  emit('response.output_item.added',{output_index:0,item:added})
+  const indexes={output_index:0,item_id:item.id,content_index:0}
+  emit('response.content_part.added',{...indexes,part:{...part,text:''}})
+  emit('response.output_text.delta',{...indexes,delta:answer.text})
+  emit('response.output_text.done',{...indexes,text:answer.text})
+  emit('response.content_part.done',{...indexes,part})
+ }
+ emit('response.output_item.done',{output_index:0,item})
+ emit('response.completed',{response:{...response,status:'completed',output:[item],usage}})
+ res.end()
+}
+const server=http.createServer(async(req,res)=>{
+ try{
+  const chunks=[]
+  for await(const c of req)chunks.push(c)
+  if(req.url==='/v1/alpha/search' && req.headers.authorization==='Bearer '+fake){
+    searches++; res.setHeader('content-type','application/json')
+    res.end(JSON.stringify({output:'Mock literature result'})); return
+  }
+  if(req.url==='/v1/models'){res.setHeader('content-type','application/json');res.end('{"data":[],"models":[]}');return}
+  if(req.url!=='/v1/responses'||req.method!=='POST'||req.headers.authorization!=='Bearer '+fake||seq>=20){
+   res.writeHead(403);res.end('disabled');return
+  }
+  const enc=req.headers['content-encoding']
+  const raw=Buffer.concat(chunks)
+  const buf=enc==='zstd'?zlib.zstdDecompressSync(raw):enc==='gzip'?zlib.gunzipSync(raw):raw
+  const parsed=JSON.parse(buf.toString())
+  output(parsed,res)
+ }catch(e){failure=e;res.writeHead(400);res.end()}
+})
+server.on('connect',(_,s)=>s.end('HTTP/1.1 403 Forbidden\r\n\r\n'))
+
+server.on('upgrade',(req,s)=>s.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'))
+server.listen(0,'127.0.0.1')
+await once(server,'listening')
+t.after(()=>{server.closeAllConnections();server.close()})
+const origin='http://127.0.0.1:'+server.address().port
+const spawn=cp.spawn
+const scratch=[]
+t.mock.method(cp,'spawn',(bin,args,opts)=>{
+  assert.ok(!JSON.stringify({args,env:opts.env}).includes(fake))
+  if(bin===binary){
+    args.push('-c','openai_base_url="'+origin+'/v1"','-c','chatgpt_base_url="'+origin+'/chatgpt"')
+    Object.assign(opts.env,{OPENAI_BASE_URL:origin+'/v1',HTTP_PROXY:origin,HTTPS_PROXY:origin,
+        ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost'})
+  }else {
+    assert.equal(path.basename(bin),'bwrap')
+    scratch.push(opts.cwd)
+  }
+  return spawn(bin,args,opts)
+})
+const provider=createLiveProvider({
+  TEAM_CODEX_MODEL:'gpt-6.3-astra',TEAM_CODEX_REASONING_EFFORT:'high',
+  TEAM_CODEX_INPUT_USD_PER_MILLION:'1',TEAM_CODEX_CACHED_USD_PER_MILLION:'0.5',
+  TEAM_CODEX_OUTPUT_USD_PER_MILLION:'1',TEAM_CODEX_LIMIT_USD:'1',
+  TEAM_CODEX_SESSION_MODE:'research',TEAM_CODEX_WEB_SEARCH:'live',TEAM_CODEX_SEARCH_USD_PER_CALL:'0.01',
+  TEAM_CODEX_ROOT:path.join(root,'codex'),TEAM_CODEX_API_KEY:fake,TEAM_CODEX_BINARY:binary
+})
+t.after(()=>provider.close())
+fs.writeFileSync(path.join(root,'secret.txt'),'do not share')
+const files=new ProjectFiles(path.join(root,'store'))
+const charges=[],progress=[]
+const first=files.upload(null,'input.csv',Buffer.from('node\n1\n2\n'))
+const command=cmd=>({custom:'text(await tools.exec_command('+JSON.stringify({cmd,login:false,yield_time_ms:15000})+'))'})
+const common={threadId:'one',actor:'Amy',question:'Run the analysis',projectFiles:files,
+  fileSnapshot:first,onUsage:c=>charges.push(c),onProgress:p=>progress.push(p.progress)}
+async function ask(options={}) {
+  try { return await provider.reply({...common,...options}) }
+  finally { if(failure)throw failure }
+}
+assert.equal(await provider.verifyCatalog(),true)
+queue.push(command(`python3 - <<'PY'
+from pathlib import Path
+import os, socket
+assert Path.cwd() == Path('/workspace')
+assert not Path("${root}/secret.txt").exists()
+assert not Path("${root}/store").exists()
+assert not Path("/home").exists()
+assert not any("API_KEY" in key for key in os.environ)
+try:
+    with socket.socket() as s:
+        assert s.connect_ex(('127.0.0.1',${server.address().port})) != 0
+except PermissionError:
+    pass
+import numpy as np, pandas as pd, scipy, networkx as nx
+import matplotlib
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt
+data=pd.read_csv('input.csv')
+plt.plot(data.node)
+plt.savefig('chart.png')
+Path('result.txt').write_text(str(np.sum(data.node)))
+Path('/tmp/transient').write_text('volatile')
+print("analysis-completed")
+PY`),
+{custom:'text(await tools.web__run({search_query:[{q:"Synthetic research query"}],response_length:"short"}))',
+  check:txt=>assert.ok(txt.includes('analysis-completed') && !txt.includes('Traceback'),txt.slice(-960))},
+{custom:'image(await tools.view_image({path:"/workspace/chart.png"}))',
+ check:txt=>assert.ok(txt.includes('Mock literature result'))},
+{text:'Done.',check:txt=>assert.ok(txt.includes('data:image/'),txt.slice(-350))})
+const a=await ask()
+assert.equal(searches,1)
+assert.equal(charges.at(-1).searchCalls,1)
+assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
+assert.ok(files.download(a.fileSnapshot,'chart.png').length>100)
+assert.ok(progress.includes('Running a command in the project'))
+assert.ok(progress.includes('Searching the web'))
+assert.ok(progress.includes('Inspecting an image in the project'))
+assert.ok(scratch.every(dir=>!fs.existsSync(dir)))
+queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
+const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
+assert.equal(b.sessionId,a.sessionId)
+assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')
+assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
+queue.push(command('test $(cat result.txt) = 3 && echo 8 > result.txt'),
+  {name:'spawn_agent',args:{task_name:'review',message:'Confirm the branch file in Python.',fork_turns:'none'}},
+  {text:'Branched.'})
+const c=await ask({threadId:'two',fileSnapshot:a.fileSnapshot,
+  forkFrom:{...a.nativeBase,threadId:'one',sessionId:a.sessionId}})
+assert.notEqual(c.sessionId,a.sessionId)
+assert.equal(files.download(c.fileSnapshot,'result.txt').toString().trim(),'8')
+assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')
+assert.equal(queue.length,0)
+assert.ok(waited && reviewed && ranCheck)
+reviewing=false
+const stop=new AbortController()
+queue.push(command("echo interrupted > result.txt && sleep 15"))
+await assert.rejects(ask({threadId:'cancelled',fileSnapshot:a.fileSnapshot,signal:stop.signal,
+  onProgress:p=>{if(p.progress==='Running a command in the project')stop.abort()}}),/failed/)
+assert.ok(stop.signal.aborted)
+assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
+assert.ok(scratch.every(dir=>!fs.existsSync(dir)))
+for (const name of fs.readdirSync(root,{recursive:true})){
+  assert.notEqual(path.basename(name),'auth.json')
+  const file=path.join(root,name)
+  if(fs.lstatSync(file).isFile())assert.ok(!fs.readFileSync(file).includes(fake))
+}
+})
