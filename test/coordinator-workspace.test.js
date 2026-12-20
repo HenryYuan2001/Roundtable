@@ -303,7 +303,10 @@ test('upgrading a pre-project database keeps independent roots separate and pres
   const fork=room=>ws.command('maya',cmd('fork',{room,point:first.id})).id
   const a=fork('cycle'),b=fork(a)
   const imported=ws.command('alex',cmd('import',{body:'Prior notebook',source:'Text',turns:[{body:'Prior Q',reply:'Prior A'}]})).id
-  ws.db.exec('DROP TRIGGER new_research; DROP TRIGGER research_progress; DROP TABLE research_updates; DROP TABLE project_rooms; DROP TABLE research_projects; DROP TABLE coordinator_records;')
+  ws.db.exec(`DROP TRIGGER import_memory; DROP TRIGGER complete_memory; DROP TABLE memory_heads; DROP TABLE memory_turns;
+    DROP TABLE memory_search; DROP TABLE project_notes; DROP TABLE brief_revisions;
+    DROP TRIGGER new_research; DROP TRIGGER research_progress; DROP TABLE research_updates;
+    DROP TABLE project_rooms; DROP TABLE research_projects; DROP TABLE coordinator_records;`)
   const next=open()
   assert.equal(room(next,a).project,'cycle')
   assert.equal(room(next,b).project,'cycle')
@@ -315,4 +318,143 @@ test('upgrading a pre-project database keeps independent roots separate and pres
   assert.equal(current(next).completed,2)
   assert.equal(current(next).activity.find(a=>a.room===added).source,'Codex')
   assert.equal(current(open()).completed,2)
+})
+
+test('team notes use optimistic revisions and invalidate a brief in progress without charging for edits',async t=>{
+  const {ws,work,calls,open}=fixture(t)
+  const project='cycle'
+  await seed(ws,work)
+  const save=cmd('memory',{project,revision:0,overview:'Compare baselines',decisions:'Hold the seed fixed',questions:'Which metric?'})
+  ws.command('alex',save)
+  assert.equal(ws.command('alex',save).replay,true)
+  assert.equal(current(ws).memory.revision,1)
+  assert.equal(calls.length,0)
+  assert.throws(()=>ws.command('maya',{...save,id:randomUUID()}),{status:409})
+  assert.throws(()=>ws.command('maya',{...save,id:randomUUID(),questions:'x'.repeat(2001)}),{status:400})
+  assert.throws(()=>ws.command('alex',{...save,id:randomUUID(),room:'cycle'}),{status:400})
+  assert.throws(()=>ws.command('visitor',save),{status:403})
+  ws.command('maya',cmd('brief',{project}))
+  assert.equal(parsed(calls[0]).project.sharedNotes.decisions,save.decisions)
+  ws.command('jordan',{...save,id:randomUUID(),revision:1,decisions:'Vary the seed'})
+  calls[0].resolve({reply:'First answer [1]'})
+  await tick()
+  assert.equal(current(ws).brief.stale,true)
+  assert.equal(current(ws).newResults,0)
+  ws.command('alex',question(project,'What did we decide?'))
+  assert.equal(parsed(calls[1]).project.sharedNotes.decisions,'Vary the seed')
+  assert.doesNotMatch(calls[1].prompt,/First answer|Hold the seed/)
+  calls[1].resolve({reply:'Notes changed.'})
+  ws.command('alex',cmd('brief',{project}))
+  calls[2].resolve({reply:'Updated answer [1]'})
+  await tick()
+  const next=open()
+  assert.equal(current(next).memory.revision,2)
+  assert.equal(current(next,'alex').brief.stale,false)
+  assert.equal(next.command('maya',cmd('brief',{project})).replay,true)
+  assert.equal(calls.length,3)
+  assert.equal(current(next).activity.length,1)
+  const other=next.command('alex',cmd('project',{body:'Unrelated'})).id
+  assert.equal(current(next,'alex',other).memory.decisions,'')
+})
+
+test('the index is append-only across imports, rollback, forks, failed work and restarts',async t=>{
+  const {ws,work,calls,open}=fixture(t)
+  const project='cycle'
+  const turns=Array.from({length:12},(_,i)=>({body:'Condition '+i,reply:'Outcome '+i}))
+  const imported=ws.command('alex',cmd('import',{project,body:'Conditions',source:'Codex',turns})).id
+  const snapshot=w=>w.all('SELECT seq,point,ordinal,number FROM memory_turns ORDER BY seq')
+  const original=snapshot(ws)
+  assert.equal(original.length,12)
+  const {memory}=current(ws)
+  assert.equal(memory.threads[0].goal,'Condition 0')
+  assert.equal(memory.threads[0].source,'Codex')
+  assert.deepEqual(memory.threads[0].recent.map(r=>r.number),[11,10,9])
+  const fork=ws.command('maya',cmd('fork',{room:imported,point:original[7].point})).id
+  assert.equal(current(ws).completed,12)
+  assert.throws(()=>ws.transaction(()=>{
+    ws.run("INSERT INTO messages VALUES('rollback',?,'maya','ask','x','[]',100,'done','invalid')",fork)
+    throw new Error('Fail transaction')
+  }),/Fail transaction/)
+  ws.command('alex',ask(fork,'One more'))
+  assert.deepEqual(snapshot(ws),original)
+  work[0].resolve({reply:'Additional result'})
+  await tick()
+  assert.equal(current(ws).completed,13)
+  const entry=current(ws).memory.threads[0]
+  assert.equal(entry.count,1)
+  assert.equal(entry.number,9)
+  assert.equal(entry.room,fork)
+  ws.command('jordan',ask(fork,'Unfinished'))
+  work[1].reject(new Error('Unavailable'))
+  await tick()
+  assert.equal(calls.length,0)
+  const after=snapshot(ws)
+  assert.deepEqual(after.slice(0,12),original)
+  assert.equal(after.length,13)
+  assert.deepEqual(snapshot(open()),after)
+})
+
+test('a late match is found through the index and native reads can only page selected original exchanges',async t=>{
+  const {ws,work,calls}=fixture(t)
+  const project='cycle'
+  const hidden='Not in the public record'
+  const other=ws.command('alex',cmd('project',{body:'Other'})).id
+  const turns=Array.from({length:40},(_,i)=>({body:'Plot series '+i,reply:'Ordinary result '+i}))
+  turns[2].reply='a '.repeat(2500)+'auroral-spectrum evidence '+'b '.repeat(5000)
+  ws.command('alex',cmd('import',{project,body:'Series',source:'Text',turns}))
+  ws.command('maya',cmd('import',{project:other,body:'Unrelated',source:'Text',
+    turns:[{body:'auroral-spectrum',reply:hidden}]}))
+  ws.command('jordan',cmd('post',{room:project,body:hidden}))
+  const all=ws.all.bind(ws)
+  ws.transcript=()=>assert.fail('Retrieval should not walk thread transcripts')
+  ws.all=(sql,...args)=>{
+    const rows=all(sql,...args)
+    if(rows.some(r=>r.reply))assert.ok(rows.length<=32)
+    return rows
+  }
+  ws.command('maya',question(project,'Find the auroral spectrum.'))
+  const {readExchange,prompt}=calls[0]
+  const data=parsed(calls[0])
+  assert.equal(data.project.completed,40)
+  assert.equal(data.evidence[0].exchange,3)
+  assert.equal(data.evidence[0].importer,'Alex Rivera')
+  assert.match(data.evidence[0].reply,/auroral-spectrum/)
+  assert.ok(!prompt.includes(hidden))
+  assert.throws(()=>readExchange({index:0}))
+  assert.throws(()=>readExchange({index:1,offset:-1}))
+  assert.throws(()=>readExchange({index:1,offset:999999}))
+  assert.throws(()=>readExchange({index:data.evidence.length+1}))
+  const first=readExchange({index:1})
+  assert.equal(first.text.length,3000)
+  assert.match(readExchange({index:1,offset:first.nextOffset}).text,/auroral-spectrum evidence/)
+  assert.equal(work.length,0)
+  calls[0].resolve({reply:'Evidence [1]'})
+  await tick()
+  ws.command('maya',question(project,'Explain [1].'))
+  assert.equal(parsed(calls[1]).evidence[0].exchange,3)
+  calls[1].resolve({reply:'Still here [1]'})
+  await tick()
+})
+
+test('a small update to a cited brief reuses just the cited sources and new results with rebound numbers',async t=>{
+  const {ws,calls}=fixture(t)
+  const project='cycle'
+  const share=(body,turns)=>ws.command('alex',cmd('import',{project,body,source:'Text',turns}))
+  share('Baseline',Array.from({length:50},(_,i)=>({body:'Condition '+i,reply:'Observation '+i})))
+  ws.command('alex',cmd('brief',{project}))
+  const first=parsed(calls[0]).evidence[0]
+  calls[0].resolve({reply:'Baseline [1]'})
+  await tick()
+  share('Correction',[{body:'Retry',reply:'Corrected calculation'}])
+  ws.command('maya',cmd('brief',{project}))
+  const updated=parsed(calls[1])
+  assert.equal(updated.project.completed,51)
+  assert.equal(updated.project.previousBrief,'Baseline [2]')
+  assert.equal(updated.evidence.length,2)
+  assert.equal(updated.evidence[1].reply,first.reply)
+  assert.equal(updated.evidence[0].reply,'Corrected calculation')
+  assert.equal(updated.evidence[0].sinceBrief,true)
+  calls[1].resolve({reply:'Revised [1] compared with [2]'})
+  await tick()
+  assert.equal(current(ws).brief.stale,false)
 })

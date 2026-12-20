@@ -24,15 +24,29 @@ Click a project name in the sidebar or open a colleague's **Copy project link** 
 3. In **Your questions**, try *Which assumption did Alex change?* and then *Where did we test it?* Use *Explain [2] in the brief* for a specific source. From a thread's **Summary**, choose **Ask the coordinator about this thread** to focus on it. Clear the focus with the × beside its title.
 4. For a new experiment, select **Delegate task** or use the action below a reply. Review the task text, title and **Starting point**. Choose **Fresh thread** or inherit the conversation and saved files through a particular exchange. **Start research** shares the reviewed task and launches it under your name. The original thread stays intact. Edit any references like “this assumption” into explicit instructions before sending.
 
+### Project memory
+
+Open **Project memory** to find an overview, decisions, open questions and a thread index. Each successful research exchange or shared import immediately updates the index. The thread list shows up to four recent excerpts per thread. Expand **Earlier results** and select an excerpt to open the original exchange. Older results remain searchable by the coordinator. A fork counts only its own new work.
+
+Choose **Edit notes** to record shared conclusions or corrections. Each field holds up to 2,000 characters. Select **Save notes** to publish. If someone saved a change while you were typing, compare their version with yours. **Merge into draft** takes their updates for fields you left untouched and keeps your edited fields. Review any overlapping edits before saving. Saving notes marks the previous brief as out of date.
+
+The team writes these notes. Automatic indexing leaves them untouched. Copy or download `MEMORY.md` for a snapshot of the saved notes and rolling thread index. It can contain unpublished research, so keep it with the lab's private records. The server uses SQLite as the source of truth. Editing an exported copy has no effect on the project.
+
 ### Privacy and context
 
 The server stores coordinator questions by project and member. Other signed-in members do not see your questions in their own coordinator, the shared brief, activity or exports. Only the task you confirm goes into the new thread. Server operators with database access can read stored conversations. Anyone using a local demo profile can see that profile's questions.
 
-The coordinator draws on completed exchanges, explicit quotes and current thread summaries. A personal follow-up may also include the current brief, up to eight recent personal exchanges, and a snapshot of submitted questions still running. Unquoted discussion, drafts, file contents outside the conversation, tool logs and partial replies stay out. The interface shows up to 40 personal exchanges per project. Large projects use up to 80 selected exchanges and may use excerpts. Check the linked originals, especially when coverage is partial.
+The coordinator draws on shared notes, completed exchanges, explicit quotes and current thread summaries. A personal follow-up can include the current brief, up to eight recent personal exchanges and a snapshot of submitted questions still running. Unquoted discussion, drafts, file contents outside the conversation, tool logs and partial replies stay out. The interface shows up to 40 personal exchanges per project.
+
+The server searches the current project by terms, member, numbers, filenames and previous references. Try a distinctive number, quote or thread name. A focused question uses up to six exchanges. Broad or recent-update questions can use up to twelve. A new brief can sample up to 48 exchanges across threads. If coverage is partial, follow the links to check details. Text search can miss synonyms, and a missing match does not establish that an experiment never happened.
+
+When the saved brief cites 1–12 distinct exchanges, the notes are unchanged and up to 16 new results have arrived, **Update brief** can use the previous brief, its cited evidence and all the additions. Larger updates and changes to the shared notes trigger a broader selection. The last successful brief remains readable if a refresh fails.
 
 ### Model use
 
-Opening the coordinator, reading a saved brief and receiving progress updates make no paid requests. In live mode each new brief and personal question uses the lab's default model in a separate Codex session without tools. Experiments run in regular research threads. Each request counts against the lab budget and concurrency limit. The offline demo uses local matching and a cycle calculator. It can locate example results and demonstrate a handoff.
+Opening the coordinator, updating the local index, editing notes, reading a saved brief and receiving progress updates make no paid requests. In live mode each new brief and personal question uses the lab's default model in a separate read-only Codex session. For partial evidence, native Codex can make up to three `read_exchange` requests for pages of the selected sources. Each page contains up to 3,000 UTF-16 units. Follow-up model calls can consume additional tokens. The [benchmark](docs/benchmark.md) separates these costs from the initial prompt.
+
+Experiments run in regular research threads. Model requests count against the lab budget and concurrency limit. The offline demo uses local matching and a cycle calculator. It can locate example results and demonstrate a handoff.
 
 ## Run a lab pilot
 

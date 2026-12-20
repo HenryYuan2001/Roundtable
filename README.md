@@ -2,7 +2,7 @@
 
 **A shared research workspace for teams using the OpenAI Codex CLI.**
 
-[Try the demo](#try-the-demo) · [Project coordinator](#join-a-project-in-progress) · [Thread summaries](#catch-up-on-a-study) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MITNC-1.0](LICENSE)
+[Try the demo](#try-the-demo) · [Project coordinator](#join-a-project-in-progress) · [Project memory](#project-memory) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MITNC-1.0](LICENSE)
 
 A colleague sends you a project with a dozen research conversations. Open its coordinator, ask where a result came from, and jump to the exact exchange. To test a different assumption, start a new thread from that answer and its saved files.
 
@@ -46,6 +46,16 @@ Each project has its own coordinator. Open **Cycle networks** in the sidebar as 
 
 Reading a saved brief and following activity make no model calls. In a live lab, generating a brief, asking the coordinator and launching an experiment each use the lab's API budget. The [user guide](GUIDE.md#work-with-a-project-coordinator) explains source selection, member privacy and what gets shared.
 
+## Project memory
+
+Open **Project memory** in the coordinator to see your team's decisions alongside recent results from each thread. Click an excerpt to check the exchange it came from. **Edit notes** lets members record the research goal, decisions and open questions. Download a snapshot as `MEMORY.md`.
+
+![Shared project notes and an automatically updated thread index. Alex's latest result and Maya's earlier exchange link back to their sources.](docs/memory.png)
+
+Each completed exchange updates the local SQLite search index and the rolling thread excerpts. That step uses **zero model tokens**. When you ask a question, Roundtable selects relevant evidence. Codex can read more of a selected exchange if the excerpt leaves out a detail. The team controls when to update the AI-written brief.
+
+In a [reproducible offline benchmark](docs/benchmark.md) with 40 threads and 4,000 exchanges, the question *Which network did Alex test?* took 1,842 input tokens in the coordinator prompt, down from 18,628 in 1.2. Updating a cited brief after ten new results used 2,745, down from 18,581. These counts cover the rendered prompt. Tool definitions, follow-up reads and model output have separate costs.
+
 ## Catch up on a study
 
 Suppose you join after Maya and Alex have tried both cycles. Open **Summary** in their thread to see who asked each question, what changed, and which result is worth checking. Click a numbered reference to jump straight to that exchange.
@@ -63,6 +73,8 @@ flowchart TD
     A["Lab members in their browsers"] <-->|HTTPS| B["Roundtable server · Node.js"]
     B -->|Sign-in| C["Google OpenID Connect"]
     B <-->|Save and restore| D[("SQLite and file snapshots")]
+    D -->|Index each completed exchange| I["Project memory · SQLite FTS5"]
+    I -->|Selected evidence| B
     B <-->|Private stdio| E["Codex App Server"]
     E <-->|Model calls and optional search| F["OpenAI API"]
     E <-->|Native tools| G["Isolated Linux executor"]
@@ -73,6 +85,7 @@ flowchart TD
 | --- | --- |
 | [Browser](src/demo.js) | Shows who is present, streams answers, and keeps discussion separate from model requests. |
 | [Project coordinator](src/projects.js) | Tracks each project's threads and activity. [Selects evidence](src/coordinator-context.js) for shared briefs and personal follow-ups. A member reviews the task before starting a separate research thread. |
+| [Project memory](src/project-memory.js) | Indexes completed work, keeps team notes separate from excerpts, and limits native Codex reads to selected project sources. |
 | [Roundtable server](server.js) | Verifies invited members, coordinates one active question per study, and attributes [estimated spending](src/usage-ledger.js) to the person who submitted it. |
 | [Native Codex session](src/native-session.js) | Starts, resumes, or forks a Codex thread. Codex manages context, compaction, tool calls, and optional review by a second agent. |
 | [Project environment](src/research-environment.js) | Runs the native executor inside Bubblewrap. Python and shell commands can work on the current project copy without access to the lab API key or direct internet access. |

@@ -68,12 +68,15 @@
       <div class="columns">
         <section class="coordinator" aria-label="Project coordinator" hidden>
           <section class="coordPanel" aria-label="Project brief and personal questions">
+            <div class="bar coordLead">
+              <span class="ic" data-i="model"></span>
+              <h2 class="grow">Project coordinator</h2>
+              <button class="link" data-do="activity">Activity<span class="ic" data-i="right"></span></button>
+              <button class="coordMemory" data-do="memory" aria-label="Project memory" aria-describedby="memory-count" aria-haspopup="dialog" title="Project memory updates automatically after each completed exchange">
+                <span class="ic" data-i="book"></span>Project memory<span class="quiet memoryCount" id="memory-count"></span>
+              </button>
+            </div>
             <div class="coordReading">
-              <div class="bar coordLead">
-                <span class="ic" data-i="model"></span>
-                <h2 class="grow">Project coordinator</h2>
-                <button class="link" data-do="activity">Activity<span class="ic" data-i="right"></span></button>
-              </div>
               <section class="coordBrief" aria-label="Shared project brief"></section>
               <div class="coordPersonal">
                 <h3>Your questions</h3>
@@ -215,6 +218,51 @@
     <button class="bringInline" data-do="import"><span class="ic" data-i="bring"></span>Import an existing chat</button>
     <div class="buttons"><button data-do="dismiss">Cancel</button><button class="primary" data-do="create">Create</button></div>
     <p class="problem" role="alert" hidden></p>
+  </dialog>
+  <dialog class="memoryDialog" aria-labelledby="memory-heading">
+    <div class="dialogHead">
+      <strong class="grow" id="memory-heading">Project memory</strong>
+      <button data-do="copyMemory" class="iconButton" aria-label="Copy memory as Markdown" title="Copy memory as Markdown"><span class="ic" data-i="copy"></span></button>
+      <button data-do="downloadMemory" class="iconButton" aria-label="Download MEMORY.md" title="Download MEMORY.md"><span class="ic" data-i="bring"></span></button>
+      <button data-do="dismiss" class="iconButton" aria-label="Close project memory"><span class="ic" data-i="close"></span></button>
+    </div>
+    <div class="memoryProject quiet"></div>
+    <div class="memoryScroll">
+      <section aria-labelledby="memory-notes-heading">
+        <div class="bar">
+          <h3 class="grow" id="memory-notes-heading">Shared notes</h3>
+          <button class="link" data-do="editMemory"><span class="ic" data-i="new"></span>Edit notes</button>
+        </div>
+        <div class="memoryConflict" role="alert" hidden>
+          The notes changed while you were editing. Compare the latest version below with your draft. Merging keeps your edits and picks up the latest text for any sections you left untouched.
+        </div>
+        <div class="memorySaved"></div>
+        <div class="memoryEdit" hidden>
+          <div class="quiet">Everyone in the lab can read and edit saved notes. The coordinator can use them in answers and briefs.</div>
+          <label for="memory-overview">Overview</label>
+          <textarea id="memory-overview" rows="3" maxlength="2000" placeholder="What is this project trying to find out?"></textarea>
+          <label for="memory-decisions">Decisions</label>
+          <textarea id="memory-decisions" rows="3" maxlength="2000" placeholder="Which assumptions or methods did the team agree on?"></textarea>
+          <label for="memory-questions">Open questions</label>
+          <textarea id="memory-questions" rows="3" maxlength="2000" placeholder="What still needs to be checked?"></textarea>
+          <div class="buttons">
+            <button data-do="cancelMemory">Cancel</button>
+            <button data-do="reviewMemory" hidden>Merge into draft</button>
+            <button class="primary" data-do="saveMemory">Save notes</button>
+          </div>
+        </div>
+      </section>
+      <div class="memoryStatus quiet" role="status"></div>
+      <p class="problem" role="alert" hidden></p>
+      <section class="memoryIndex" aria-labelledby="memory-index-heading">
+        <div class="bar">
+          <h3 class="grow" id="memory-index-heading">Thread index</h3>
+          <input type="search" aria-label="Filter indexed threads" placeholder="Filter threads" maxlength="100" hidden>
+        </div>
+        <div class="quiet">Up to four recent excerpts per thread. The index updates automatically without AI calls.</div>
+        <div class="memoryRows"></div>
+      </section>
+    </div>
   </dialog>
   <dialog class="taskDialog" aria-labelledby="task-heading">
     <div class="dialogHead"><strong class="grow" id="task-heading">Delegate task</strong><button data-do="dismiss" class="iconButton" aria-label="Close dialog"><span class="ic" data-i="close"></span></button></div>

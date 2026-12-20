@@ -18,11 +18,15 @@
 .coordPanel{flex:1;--dsh-chat-content-width:clamp(660px,64cqw,880px);--dsh-composer-card-max-width:calc(var(--dsh-chat-content-width) + 32px)}
 [data-wide] .coordPanel{--dsh-chat-content-width:1060px}
 .coordReading,.activityRows{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;flex:1;overflow-wrap:anywhere}
-.coordReading{padding:27px max(28px,calc((100% - var(--dsh-chat-content-width))/2)) 24px;font-size:var(--type);line-height:1.65}
+.coordLead,.coordReading{padding-inline:max(28px,calc((100% - var(--dsh-chat-content-width))/2))}
+.coordReading{padding-block:6px 24px;font-size:var(--type);line-height:1.65}
 .coordinator :is(h2,h3){margin:0;line-height:1.38;font-weight:610}
 .coordLead>h2{font-size:20px;letter-spacing:-.5px}
 .coordLead>.ic,.coordLead>.ic svg{width:21px;height:21px;color:var(--accent)}
-.coordLead{margin-bottom:23px}
+.coordLead{padding-block:24px 12px;flex-wrap:wrap}
+.coordLead .coordMemory{color:var(--act);font-size:13px;font-weight:500;padding:6px 9px;border:1px solid var(--line);border-radius:18px}
+.memoryCount{font-weight:400}
+.memoryCount::before{content:'·';padding-right:7px}
 .coordinator h3{font-size:15px;letter-spacing:-.15px}
 .coordLead .link,.coordUpdates .iconButton{display:none}
 .coordBrief{padding:0 0 22px;margin-bottom:22px;border-bottom:1px solid var(--line)}
@@ -71,22 +75,59 @@
 .taskDialog textarea{display:block;width:100%;resize:vertical;padding:10px 12px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
 .taskDialog textarea:focus{outline:2px solid var(--accent)}
 .taskDialog :is(p,span){overflow-wrap:anywhere}
+.memoryDialog{width:min(660px,94vw);padding:0;overflow:hidden;overflow-wrap:anywhere}
+.memoryDialog[open]{display:flex;flex-direction:column}
+.memoryDialog .dialogHead{padding:17px 23px 0;gap:4px}
+.memoryDialog .dialogHead button{margin:0}
+.memoryDialog .dialogHead button:last-child{margin-right:-6px}
+.memoryProject{padding:1px 23px 15px;border-bottom:1px solid var(--line)}
+.memoryScroll{padding:15px 23px 20px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+.memoryDialog h3{font-size:15px;margin:0;letter-spacing:-.2px;font-weight:600}
+.memoryDialog .quiet{line-height:1.55}
+.memoryDialog .link{font-size:13px}
+.memorySaved h4{font-weight:550;margin:12px 0 3px;font-size:13px}
+.memorySaved p{margin:0;white-space:pre-wrap;line-height:1.55}
+.memoryEdit,.memorySaved .quiet,.memoryIndex>.quiet{margin-top:6px}
+.memoryEdit textarea{display:block;padding:8px 11px;width:100%;resize:vertical;min-height:48px;border-radius:9px;border:1px solid var(--edge);background:var(--panel)}
+.memoryEdit textarea:focus{outline:2px solid var(--accent)}
+.memoryEdit .buttons{margin-top:12px;font-size:13px;flex-wrap:wrap}
+.memoryConflict,.memoryStatus:not(:empty){margin-top:12px;border-left:2px solid var(--accent);padding-left:10px;font-size:13px}
+.memoryConflict{color:var(--act)}
+.memoryIndex{border-top:1px solid var(--line);margin-top:21px;padding-top:17px}
+.memoryDialog .memoryIndex input{width:44%;max-width:208px;padding:6px 10px;font-size:13px}
+.memoryRows{margin:9px -8px 0}
+.memoryRows button{width:100%;display:block;text-align:left;padding:11px 8px;line-height:1.5;font-size:13px;overflow-wrap:anywhere}
+.memoryThread+.memoryThread{margin-top:4px}
+.memoryThread details{margin:-5px 8px 10px;font-size:12px}
+.memoryThread summary{color:var(--act);width:fit-content;padding:4px 0}
+.memoryThread details button{border-left:2px solid var(--line);padding-block:6px;border-radius:0 8px 8px 0}
+.memoryThread details button:hover{border-color:var(--accent)}
+.memoryRows .bar{gap:6px;color:var(--act)}
+.memoryRows .quiet{display:block;margin:3px 0}
+.memoryRows>.quiet{padding:12px 8px}
+.memoryRows .excerpt{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 @container (max-width:760px){
   .coordUpdates,.showActivity .coordPanel{display:none}
   .showActivity .coordUpdates{display:flex;width:100%;border:0;padding:15px 23px}
   .coordLead .link,.coordUpdates .iconButton{display:inline-flex}
   .coordLead .link{flex:none}
-  .coordReading{padding:0 19px 22px;scroll-padding-top:64px}
-  .coordLead{position:sticky;top:0;z-index:1;background:var(--panel);padding-block:16px 10px;margin-bottom:12px}
+  .coordReading,.coordLead{padding-inline:19px}
+  .coordLead{padding-block:16px 10px}
+  .coordLead .coordMemory{order:1}
+}
+@container (max-width:620px) or ((min-width:761px) and (max-width:865px)){
+  .coordLead .coordMemory{width:100%;padding:2px 0;border:0;border-radius:5px;justify-content:flex-start}
+  .coordLead .memoryCount{margin-left:auto}
+  .coordLead .memoryCount::before{content:none}
 }
 @container (max-width:650px){
   .head :is(.coordOpen,.coordNew){width:32px;height:32px;padding:0}
   .head :is(.coordOpen,.coordNew)>span:last-child{display:none}
 }
 @container (max-width:480px){
-  .coordReading{padding-inline:15px}
+  .coordReading,.coordLead{padding-inline:15px}
   .coordLead>h2{font-size:17px}
-  .coordLead{margin-bottom:8px}
+  .coordLead{padding-block:12px 6px;row-gap:5px}
   .coordComposer{width:calc(100% - 24px)}
   .coordLead .link .ic{display:none}
 }
@@ -101,4 +142,14 @@
 @media (max-height:620px){
   .rail .tabs{margin:3px 0}
   .rail>.row,.rail .find{min-height:31px}
+}
+@media (max-width:480px){
+  .memoryDialog .dialogHead,.memoryProject,.memoryScroll{padding-inline:15px}
+  .memoryDialog .dialogHead{padding-top:12px;font-size:16px}
+  .memoryEdit textarea{font-size:16px}
+}
+@media (max-height:500px){
+  .coordLead{padding-block:5px;row-gap:1px}
+  .coordComposer{margin-top:4px}
+  .coordCost{margin-block:4px}
 }

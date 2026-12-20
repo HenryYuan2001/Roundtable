@@ -8,6 +8,7 @@ const cp=require('node:child_process')
 const {once}=require('node:events')
 const {ProjectFiles}=require('../src/project-files')
 const {createLiveProvider}=require('../src/lab-config')
+const {coordinatorReadTool}=require('../src/codex-provider')
 
 const binary=process.env.TEAM_CODEX_TEST_CLI && fs.realpathSync.native(process.env.TEAM_CODEX_TEST_CLI)
 test('native research executor isolates Python, resumes, searches and forks',
@@ -89,7 +90,7 @@ const server=http.createServer(async(req,res)=>{
     res.end(JSON.stringify({output:'Mock literature result'})); return
   }
   if(req.url==='/v1/models'){res.setHeader('content-type','application/json');res.end('{"data":[],"models":[]}');return}
-  if(req.url!=='/v1/responses'||req.method!=='POST'||req.headers.authorization!=='Bearer '+fake||seq>=20){
+  if(req.url!=='/v1/responses'||req.method!=='POST'||req.headers.authorization!=='Bearer '+fake||seq>=24){
    res.writeHead(403);res.end('disabled');return
   }
   const enc=req.headers['content-encoding']
@@ -186,6 +187,7 @@ queue.push({text:'A separate summary [1].',check:(txt,tools)=>{
   assert.match(txt,/summarize-only-this-exchange/)
   assert.doesNotMatch(txt,/Run the analysis|result\.txt|analysis-completed/)
   assert.deepEqual(tools??[],[])
+  assert.ok(!JSON.parse(txt).some(item=>item.type==='additional_tools' && item.tools?.length))
 }})
 try{
   const summary=await provider.summarize({prompt:'summarize-only-this-exchange',onUsage:u=>summaryUsage.push(u)})
@@ -199,6 +201,7 @@ queue.push({text:'The cited exchange reports a sum of three [1].',check:(txt,too
   assert.match(txt,/private-follow-up/)
   assert.doesNotMatch(txt,/Run the analysis|result\.txt|summarize-only-this-exchange|A separate summary/)
   assert.deepEqual(tools??[],[])
+  assert.ok(!JSON.parse(txt).some(item=>item.type==='additional_tools' && item.tools?.length))
 }})
 try{
   const answer=await provider.coordinate({prompt:'private-follow-up, source [1] reports a sum of three',
@@ -206,10 +209,40 @@ try{
   assert.deepEqual(answer,{reply:'The cited exchange reports a sum of three [1].'})
 }finally{if(failure)throw failure}
 assert.ok(coordinatorUsage.at(-1)?.inputTokens>0)
+// Exercise the actual Codex dynamic tool protocol. The model can ask for
+// a bounded source by citation, page through it and recover at the read limit.
+const lookups=[],readUsage=[]
+const callsBefore=seq
+const read={name:'read_exchange',namespace:'functions'}
+queue.push({...read,args:{index:2},check:(txt,tools)=>{
+  const input=JSON.parse(txt)
+  const extra=input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)
+  const {type,name,description,inputSchema}=coordinatorReadTool
+  assert.deepEqual(tools??[],[])
+  assert.deepEqual(extra,[{type:'namespace',name:'functions',description:'',
+    tools:[{type,name,description,strict:false,parameters:inputSchema}]}])
+  assert.doesNotMatch(txt,/source-page-|private-follow-up|analysis-completed|result\.txt/)
+}}, {...read,args:{index:2,offset:42},check:txt=>{
+  assert.deepEqual(JSON.parse(JSON.parse(txt).at(-1).output),{part:'source-page-0'})
+}}, {...read,args:{index:1},check:txt=>{
+  assert.deepEqual(JSON.parse(JSON.parse(txt).at(-1).output),{part:'source-page-42'})
+}}, {...read,args:{index:2,offset:128},check:txt=>{
+  assert.deepEqual(JSON.parse(JSON.parse(txt).at(-1).output),{part:'source-page-0'})
+}}, {text:'See the original [2].',check:txt=>{
+  assert.match(JSON.parse(JSON.parse(txt).at(-1).output).error,/Read limit reached/)
+}})
+try{
+  const answer=await provider.coordinate({prompt:'Project evidence [1] and [2]',onUsage:u=>readUsage.push(u),
+    readExchange:args=>{lookups.push(args);return {part:'source-page-'+args.offset}}})
+  assert.deepEqual(answer,{reply:'See the original [2].'})
+}finally{if(failure)throw failure}
+assert.deepEqual(lookups,[{index:2,offset:0},{index:2,offset:42},{index:1,offset:0}])
+assert.equal(seq,callsBefore+5)
+assert.deepEqual(readUsage.at(-1),{inputTokens:5*(103+callsBefore),cachedInputTokens:0,outputTokens:5*(13+callsBefore)})
 assert.equal(scratch.length,workers)
 assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
-queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange/)
+queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange/)
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
 assert.equal(b.sessionId,a.sessionId)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')

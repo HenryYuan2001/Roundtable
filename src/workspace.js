@@ -445,13 +445,14 @@ class Workspace {
   projectCommand(actor,cmd){
     const {kind,id,project,room,point,body='',title=''}=cmd
     const fields={
+      memory:['project','revision','overview','decisions','questions'],
       project:['body'], brief:['project'], coordinate:['project','body','room'],
       delegate:['project','body','title','room','point']
     }[kind]
     if(Object.keys(cmd).some(k=>k!=='id'&&k!=='kind'&&!fields.includes(k)))refuse('Unexpected project field.')
     const brief=kind==='brief', delegate=kind==='delegate'
     const validTitle=t=>typeof t==='string'&&t.isWellFormed()&&Array.from(t).length<=88&&!/[\x00-\x1f\x7f]/.test(t)
-    if(!validTitle(title)||typeof body!=='string'||!body.isWellFormed()||(!brief&&!body.trim())||
+    if(!validTitle(title)||typeof body!=='string'||!body.isWellFormed()||(!brief&&kind!=='memory'&&!body.trim())||
         /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body)||body.length>(delegate?20000:4000)||
         (kind==='project'&&!validTitle(body)))refuse('Enter a valid project name or question.')
     if(delegate&&((room===undefined)!==(point===undefined)||point!==undefined&&typeof point!=='string')){
@@ -462,6 +463,10 @@ class Workspace {
     const request=kind+':'+createHash('sha256').update(JSON.stringify(fields.map(k=>cmd[k]))).digest('hex')
     if(this.checkReceipt(actor,id,request))return {id,replay:true}
     const receipt=()=>this.run('INSERT INTO receipts VALUES(?,?,?)',id,actor,request)
+    if(kind==='memory'){
+      this.projects.saveNotes(cmd,receipt)
+      return {id,replay:false}
+    }
     if(kind==='project'){
       this.transaction(()=>{
         receipt()
@@ -471,7 +476,8 @@ class Workspace {
       return {id,replay:false}
     }
     const group=this.projects.requireProject(project,room)
-    if(brief&&this.projects.latestBrief(project)?.completed===this.projects.count(project)){
+    const cached=brief&&this.projects.latestBrief(project)
+    if(cached&&cached.completed===this.projects.count(project)&&cached.revision===this.projects.notes(project).revision){
       receipt()
       return {id,replay:true}
     }
@@ -503,6 +509,7 @@ class Workspace {
         receipt()
         this.run("INSERT INTO messages VALUES(?,?,?,?,?,'[]',?,'running',NULL)",id,project,actor,kind,question,Date.now())
         this.run('INSERT INTO coordinator_records VALUES(?,?,?,?,?)',id,completed,JSON.stringify(sources),Number(partial),task??null)
+        if(brief)this.run('INSERT INTO brief_revisions VALUES(?,?)',id,coordinator.revision)
       })
       thread={id:key}
     }
@@ -517,7 +524,7 @@ class Workspace {
     const {id,kind,room,body='',refs=[],point}=cmd
     if(typeof id!=='string'||!/^[a-zA-Z0-9-]{12,80}$/.test(id))refuse('Invalid request ID.')
     if(kind==='import')return this.importThread(actor,cmd)
-    if(['project','brief','coordinate','delegate'].includes(kind))return this.projectCommand(actor,cmd)
+    if(['project','brief','coordinate','delegate','memory'].includes(kind))return this.projectCommand(actor,cmd)
     if(Object.keys(cmd).some(k=>!(kind==='create'&&k==='project')&&!['id','kind','room','body','refs','point','model','reasoningEffort'].includes(k)))refuse('Unexpected field.')
     const summary=kind==='summary'
     if(summary&&Object.keys(cmd).some(k=>!['id','kind','room'].includes(k)))refuse('Summaries use the shared conversation only.')
@@ -670,9 +677,9 @@ class Workspace {
     }
     try{
       if(run.coordinator){
-        const {prompt,demoReply}=run.coordinator
+        const {prompt,demoReply,readExchange}=run.coordinator
         const reply=this.provider.reply===demo.reply?demoReply:
-          (await this.provider.coordinate({prompt,onUsage,signal}))?.reply
+          (await this.provider.coordinate({prompt,onUsage,signal,readExchange}))?.reply
         if(!active())return
         signal.throwIfAborted()
         if(typeof reply!=='string'||!reply.trim()||reply.length>32000)throw new Error('Invalid coordinator reply')

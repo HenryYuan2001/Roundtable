@@ -2,7 +2,7 @@
 // Project progress is shared. A member's coordinator history stays separate
 // until they explicitly send a reviewed task to a new research thread.
 window.setupProjectCoordinator=function({
-  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,
+  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,download,
   current,open,refreshControls
 }){
   const page=q('.coordinator'),reader=q('.coordReading'),field=q('.coordQuestion')
@@ -75,7 +75,11 @@ window.setupProjectCoordinator=function({
     if(saved){
       const line=esc(name(saved.actor))+' · '+stamp(saved)+fee(saved)
       html+='<p class="quiet">'+line+'</p>'
-      if(saved.stale&&!running(latest))html+='<p class="coordPartial quiet">'+c.newResults+' new result'+(c.newResults===1?'':'s')+' since this brief. See Project activity.</p>'
+      if(saved.stale&&!running(latest)){
+        const update=c.newResults?c.newResults+' new result'+(c.newResults===1?'':'s')+' since this brief. See Project activity.':
+          'Shared notes have changed since this brief.'
+        html+='<p class="coordPartial quiet">'+update+'</p>'
+      }
       html+=cite(saved)
     }else if(!c.completed){
       html+='<p>Open your first research thread. After the first answer, everyone in this project can review progress here.</p>'+
@@ -152,6 +156,162 @@ window.setupProjectCoordinator=function({
     markup(q('.activityRows'),html||'<p class="quiet">No recent questions'+(who.value?' from this member':' in this project')+'.</p>')
     polish()
   }
+
+  // Shared notes use their own revision. Keep unsaved edits in this tab
+  // while new results arrive, even if the member follows a source link.
+  const memory=q('.memoryDialog'),filter=q('.memoryIndex input'),status=q('.memoryStatus')
+  const sections={overview:'Overview',decisions:'Decisions',questions:'Open questions'}
+  const keys=Object.keys(sections)
+  const input=k=>q('#memory-'+k)
+  const memoryTitle=()=>current().projects.find(p=>p.id===project).title
+  const owner=t=>(t.source?'Imported by ':'')+name(t.author)
+  const count=(n,noun)=>n+' '+noun+(n===1?'':'s')
+  const metadata=t=>owner(t)+' · '+stamp(t)+' · Exchange '+t.number
+  function memoryRows(m){
+    const list=q('.memoryRows'),needle=filter.value.trim().toLowerCase()
+    const key=JSON.stringify([needle,m.threads])
+    if(list.key===key)return
+    list.key=key
+    filter.hidden=m.threads.length<=5&&!m.threads.some(t=>t.recent?.length)
+    const expanded=new Set([...list.querySelectorAll('details[open]')].map(d=>d.dataset.group))
+    const focused=list.contains(document.activeElement)?document.activeElement.dataset.point:null
+    const matches=t=>[metadata(t),t.question,t.reply].join(' ').toLowerCase().includes(needle)
+    // Use immutable source IDs. Live results can reorder the threads and
+    // move the item under review from the latest slot to the earlier list.
+    const result=(t,heading='')=>'<button data-point="'+t.point+'">'+
+      (heading?'<span class="bar"><strong class="grow">'+esc(heading)+'</strong>'+ico('open')+'</span>':'')+
+      '<span class="quiet">'+esc(metadata(t))+(heading&&t.number!==t.count?' · '+count(t.count,'result')+' in this fork':'')+'</span>'+
+      '<span class="excerpt">'+esc(t.question)+'</span><span class="excerpt quiet">'+esc(t.reply)+'</span></button>'
+    const rows=m.threads.map(t=>{
+      const recent=t.recent||[]
+      const hit=needle&&recent.some(matches)
+      if(needle&&!hit&&!matches(t)&&![t.title,t.goal].join(' ').toLowerCase().includes(needle))return ''
+      if(hit||recent.some(r=>r.point===focused))expanded.add(t.room)
+      return '<div class="memoryThread">'+result(t,t.title)+(recent.length?
+        '<details data-group="'+t.room+'"><summary>Earlier results ('+recent.length+')</summary>'+
+        recent.map(r=>result(r)).join('')+'</details>':'')+'</div>'
+    }).join('')
+    markup(q('.memoryRows'),rows||'<span class="quiet">'+(needle?'No matching threads.':'No completed exchanges yet.')+'</span>')
+    for(const d of list.querySelectorAll('details'))if(expanded.has(d.dataset.group))d.open=true
+    if(focused&&!list.contains(document.activeElement)){
+      const target=[...list.querySelectorAll('button')].find(b=>b.dataset.point===focused)
+      if(target)focus(target)
+    }
+    polish()
+  }
+  function memoryControls(){
+    if(!memory.open)return
+    const edit=draft().notes,m=data().memory
+    const busy=pending.has('memory'+project)
+    const conflict=!!edit&&edit.revision!==m.revision&&!busy
+    q('.memoryConflict').hidden=q('[data-do=reviewMemory]').hidden=!conflict
+    q('.memorySaved').hidden=!!edit&&!conflict
+    q('[data-do=editMemory]').hidden=!!edit
+    q('.memoryEdit').hidden=!edit
+    q('[data-do=copyMemory]').disabled=q('[data-do=downloadMemory]').disabled=!!edit
+    q('[data-do=cancelMemory]').disabled=busy
+    const save=q('[data-do=saveMemory]')
+    save.hidden=conflict
+    save.disabled=busy||!ready||conflict||!edit||keys.every(k=>edit[k]===m[k])
+    setText(save,busy?'Saving…':'Save notes')
+    for(const k of keys)input(k).readOnly=busy
+  }
+  function showMemory(c){
+    const m=c.memory
+    q('.coordMemory').hidden=!m
+    if(!m)return
+    const total=count(c.completed,'exchange')+' indexed'
+    setText(q('.memoryCount'),total)
+    if(!memory.open)return
+    setText(q('.memoryProject'),memoryTitle()+' · '+total)
+    const notes=keys.filter(k=>m[k]).map(k=>'<h4>'+sections[k]+'</h4><p>'+esc(m[k])+'</p>').join('')
+    markup(q('.memorySaved'),notes||'<div class="quiet">Add an overview, decisions and open questions for the team.</div>')
+    memoryRows(m)
+    memoryControls()
+  }
+  function startEdit(){
+    const m=data().memory,d=draft()
+    if(!d.notes){
+      d.original=Object.fromEntries(keys.map(k=>[k,m[k]]))
+      d.notes={revision:m.revision,...d.original}
+    }
+    for(const k of keys)input(k).value=d.notes[k]
+    setText(status,'')
+    memoryControls()
+  }
+  async function saveMemory(){
+    const d=draft(),notes=d.notes,lock='memory'+project
+    if(!notes||!ready||pending.has(lock)||notes.revision!==data().memory.revision)return
+    pending.add(lock)
+    memoryControls()
+    try{
+      await action({kind:'memory',project,...notes})
+      delete d.notes
+      delete d.original
+      if(d===draft())setText(status,'Shared notes saved.')
+    }finally{
+      pending.delete(lock)
+      memoryControls()
+    }
+  }
+  function markdown(){
+    // Indent untrusted text as literal Markdown blocks, including every
+    // new line. A transcript cannot insert active HTML, images or links.
+    const block=value=>String(value).replace(/\r\n?/g,'\n').replace(/^/gm,'    ')
+    const m=data().memory
+    const lines=['# Project memory',block(memoryTitle())]
+    for(const k of keys)if(m[k])lines.push('## '+sections[k],block(m[k]))
+    lines.push('## Thread index','Automatic excerpts from up to four recent results per thread.')
+    for(const t of m.threads){
+      const entries=[t,...(t.recent||[])]
+      const goal=t.goal&&!entries.some(e=>e.question===t.goal)?['Opening question',t.goal]:[]
+      lines.push(block([t.title,...goal,...entries.flatMap(e=>['',metadata(e),
+        e===t?'Latest question':'Earlier question',e.question,'Reply excerpt',e.reply])].join('\n')))
+    }
+    return lines.join('\n\n')+'\n'
+  }
+  async function memoryClick(event){
+    const button=event.target.closest('button')
+    if(!button||button.disabled)return
+    const cmd=button.dataset.do
+    if(button.dataset.point){
+      const t=data().memory.threads.find(t=>t.point===button.dataset.point||t.recent?.some(r=>r.point===button.dataset.point))
+      if(t){
+        memory.close()
+        open(t.room,button.dataset.point)
+      }
+    }
+    if(cmd==='editMemory'){startEdit();focus(input('overview'))}
+    if(cmd==='cancelMemory'){
+      delete draft().notes
+      delete draft().original
+      memoryControls()
+      focus(q('[data-do=editMemory]'))
+    }
+    if(cmd==='reviewMemory'){
+      const d=draft(),m=data().memory
+      for(const k of keys){
+        if(d.notes[k]===d.original[k])d.notes[k]=m[k]
+        d.original[k]=m[k]
+      }
+      d.notes.revision=m.revision
+      startEdit()
+      setText(status,'Review the merged draft. Saving will replace the shared notes.')
+      input('overview').focus()
+    }
+    if(cmd==='saveMemory')await saveMemory()
+    if(cmd==='copyMemory'){
+      try{await navigator.clipboard.writeText(markdown());setText(status,'Memory copied.')}
+      catch{setText(status,'Clipboard unavailable. Download MEMORY.md instead.')}
+    }
+    if(cmd==='downloadMemory')download(new Blob([markdown()],{type:'text/markdown;charset=utf-8'}),'MEMORY.md')
+  }
+  memory.addEventListener('click',e=>memoryClick(e).catch(handle))
+  filter.addEventListener('input',()=>memoryRows(data().memory))
+  for(const k of keys)input(k).addEventListener('input',()=>{
+    draft().notes[k]=input(k).value
+    memoryControls()
+  })
   function render(reset){
     const c=data()
     const opening=project!==c.project||reset
@@ -166,6 +326,7 @@ window.setupProjectCoordinator=function({
     const priority=q('.coordFocus')
     priority.hidden=!thread
     if(thread)setText(q('.coordFocus span'),thread.title)
+    showMemory(c)
     showBrief(c)
     showMessages(c)
     if(opening)reader.scrollTop=0
@@ -175,6 +336,8 @@ window.setupProjectCoordinator=function({
   }
   function controls(value=ready){
     ready=value
+    q('.coordMemory').disabled=!ready
+    memoryControls()
     const c=data(),p=current().policy
     const runningCount=current().rooms.filter(r=>r.busy).length+c.running
     const busy=p.maxParallel>0&&runningCount>=p.maxParallel
@@ -286,6 +449,15 @@ window.setupProjectCoordinator=function({
       if(threads().some(t=>t.id===sourceId))open(sourceId,button.dataset.point)
     }
     if(cmd==='activity')page.classList.toggle('showActivity')
+    if(cmd==='memory'){
+      filter.value=''
+      setText(status,'')
+      q('.memoryDialog .problem').hidden=true
+      memory.showModal()
+      if(draft().notes)startEdit()
+      showMemory(data())
+      q('.memoryScroll').scrollTop=0
+    }
     if(cmd==='brief')await request(true)
     if(cmd==='coordinate')await request(false)
     if(cmd==='delegate')delegate()

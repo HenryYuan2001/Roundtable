@@ -798,7 +798,7 @@ function roster(){
   polish()
 }
 const coordinator=window.setupProjectCoordinator({
-  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,
+  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,download,
   current:()=>state,
   open:(id,point)=>select(id,point),
   refreshControls:()=>controls()

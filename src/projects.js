@@ -2,7 +2,8 @@
 
 // A project uses its first thread's id as a stable address. Other threads
 // belong to exactly one project, independent of their native Codex session.
-const { buildContext } = require('./coordinator-context')
+const { buildContext, intent } = require('./coordinator-context')
+const memory = require('./project-memory')
 
 function channel(project, actor, brief) {
   // Real thread ids cannot contain colons. Concurrent readers therefore have
@@ -54,6 +55,7 @@ class Projects {
         this.attach(t.id, example ? 'Cycle networks' : t.title, t.author,
           parent ?? (example && t.id !== 'cycle' ? 'cycle' : undefined))
       }
+      memory.install(ws)
     })
   }
 
@@ -79,72 +81,72 @@ class Projects {
   }
 
   count(project) {
-    return this.ws.get(`SELECT count(*) AS n FROM project_rooms p JOIN messages m ON m.room=p.room
-      WHERE p.project=? AND m.kind='ask' AND m.status='done'`, project).n
+    return this.ws.get('SELECT coalesce(max(ordinal),0) AS n FROM memory_turns WHERE project=?',project).n
   }
 
   latestBrief(project) {
-    return this.ws.get(`SELECT c.completed,c.sources,m.reply FROM messages m
-      JOIN coordinator_records c ON c.message=m.id
+    return this.ws.get(`SELECT c.completed,c.sources,m.reply,coalesce(v.revision,0) AS revision FROM messages m
+      JOIN coordinator_records c ON c.message=m.id LEFT JOIN brief_revisions v ON v.message=m.id
       WHERE m.room=? AND m.kind='brief' AND m.status='done' ORDER BY m.rowid DESC LIMIT 1`, project)
   }
 
-  // No draft, unquoted discussion, failed answer, file contents, native
-  // metadata or other member's questions to the coordinator may enter here.
-  context(project, actor, question, focusRoom) {
-    const ws = this.ws
-    const threads = ws.all(`SELECT t.id,t.title,t.author FROM project_rooms p
-      JOIN threads t ON t.id=p.room WHERE p.project=? ORDER BY t.rowid`, project.id).map(t => {
-      const completed = ws.transcript(t.id).filter(m => m.status === 'done')
-      const summary = ws.get('SELECT text FROM study_summaries WHERE room=? AND exchanges=?', t.id, completed.length)
-      const turns = []
-      for (const [i,m] of completed.entries()) {
-        // The source is already in this project. Duplicating inherited
-        // exchanges in every fork would misattribute the original result.
-        if (m.inherited) continue
-        const [visible] = ws.context([m])
-        turns.push({ ...visible, id:m.id, number:i+1, stamp:m.stamp, file:m.file })
-      }
-      return { id:t.id, title:t.title, author:ws.names[t.author] || 'Lab', summary:summary?.text, turns }
+  notes(project) {
+    return memory.notes(this.ws,project)
+  }
+
+  saveNotes(cmd, receipt) {
+    this.requireProject(cmd.project)
+    const {project,revision,overview,decisions,questions}=cmd
+    if (!Number.isSafeInteger(revision) || revision<0 || ![overview,decisions,questions].every(s=>
+      typeof s==='string' && s.length<=2000 && s.isWellFormed() && !/[\x00-\x08\x0b-\x1f\x7f]/.test(s))) {
+      this.refuse('Use up to 2,000 characters per memory field.')
+    }
+    this.ws.transaction(()=>{
+      if (this.notes(project).revision!==revision) this.refuse('Another member updated these notes. Review the new version before saving.',409)
+      receipt()
+      this.ws.run('INSERT OR REPLACE INTO project_notes VALUES(?,?,?,?,?)',project,revision+1,overview,decisions,questions)
     })
-    const completed = threads.reduce((total,t) => total + t.turns.length,0)
+    this.ws.changed()
+  }
+
+  // Select evidence from the index before opening any conversations. No
+  // private history is available to a shared brief or another member.
+  context(project, actor, question='', focusRoom) {
+    const ws=this.ws, id=project.id
+    const completed=this.count(id)
+    const {revision,...notes}=this.notes(id)
     const history = question ? ws.all(`SELECT m.body AS question,m.reply,c.sources FROM messages m
       JOIN coordinator_records c ON m.id=c.message
       WHERE m.room=? AND m.actor=? AND m.kind='coordinate' AND m.status='done'
-      ORDER BY m.rowid DESC LIMIT 8`, project.id, actor).reverse()
+      ORDER BY m.rowid DESC LIMIT 8`, id, actor).reverse()
       .map(t => ({...t, sources:JSON.parse(t.sources)})) : []
-    const latest = question && this.latestBrief(project.id)
-    const brief = latest ? { reply:latest.reply, sources:JSON.parse(latest.sources),
-      newResults:completed-latest.completed } : undefined
-    // The brief covers immutable results. Only personal follow-ups get a
-    // snapshot of submitted work in progress, never streamed model output.
-    let running=[]
-    if (question) {
-      const byRoom=new Map(threads.map(t=>[t.id,t]))
-      const activity=this.activity(project.id,brief?.newResults)
-      running=activity.filter(a=>a.status==='running').map(a=>({
-        member:ws.names[a.actor],thread:byRoom.get(a.room).title,question:a.question
-      }))
-      if (brief?.newResults) {
-        const additions=new Set(ws.all(`SELECT m.id FROM project_rooms p JOIN messages m ON m.room=p.room
-          JOIN research_updates u ON u.message=m.id WHERE p.project=? AND m.kind='ask' AND m.status='done'
-          ORDER BY u.rowid DESC LIMIT ?`,project.id,brief.newResults).map(a=>a.id))
-        for (const t of threads) for (const turn of t.turns) if (additions.has(turn.id)) turn.sinceBrief=true
-      }
-    }
+    const latest=this.latestBrief(id)
+    const brief=latest ? {reply:latest.reply, sources:JSON.parse(latest.sources),
+      outdated:latest.revision!==revision, newResults:completed-latest.completed} : undefined
     const member=question ? ws.names[actor] : undefined
-    return { ...buildContext({title:project.title, threads, history, question, brief, focusRoom, member, running}), completed }
+    const input={title:project.title,history,question,brief,focusRoom,member,completed,notes}
+    const threads=memory.candidates(ws,id,intent(input),focusRoom,history.at(-1),brief,!!question,completed)
+    // A private status query may see submitted tasks. Never include streamed
+    // previews, tool output, another member's follow-ups or unquoted posts.
+    const running=[]
+    if (question) for (const [room,run] of ws.running) {
+      if (run.coordinator || run.summary || this.projectOf(room)!==id) continue
+      const m=ws.get(`SELECT t.title,m.body,m.refs FROM threads t JOIN messages m ON t.id=m.room
+        WHERE m.id=? AND m.kind='ask' AND m.status='running'`,run.id)
+      if (m) running.push({member:ws.names[run.actor],thread:m.title,question:preview(m.body||JSON.parse(m.refs)[0]?.body||'',180)})
+    }
+    const result=buildContext({...input,threads,running})
+    const readExchange=result.partial && result.sources.length ? memory.reader(ws,id,result.sources) : undefined
+    return {...result,completed,revision,readExchange}
   }
 
   activity(project, newResults=0) {
     // A status transition reinserts its row, giving it a unique sequence
     // even when several replies complete within the same millisecond.
     return this.ws.all(`SELECT m.room,m.id AS point,m.actor,u.stamp,m.status,m.body,m.refs,m.reply,x.source,
-      CASE WHEN m.status='done' THEN
-        (SELECT COUNT(*) FROM inherited i WHERE i.thread=m.room) +
-        (SELECT COUNT(*) FROM messages a WHERE a.room=m.room AND a.kind='ask' AND a.status='done' AND a.rowid<=m.rowid)
-      END AS number
+      k.number
       FROM project_rooms p JOIN messages m ON m.room=p.room
+      LEFT JOIN memory_turns k ON k.point=m.id
       JOIN research_updates u ON u.message=m.id LEFT JOIN imported x ON x.message=m.id
       WHERE p.project=? AND m.kind='ask'
       ORDER BY (m.status='running') DESC,u.rowid DESC LIMIT 30`, project)
@@ -158,8 +160,9 @@ class Projects {
   state(project, actor) {
     const ws = this.ws
     const completed = this.count(project)
-    const query = `SELECT m.id,m.actor,m.body AS question,m.reply,m.status,m.stamp,c.* FROM messages m
-      JOIN coordinator_records c ON c.message=m.id WHERE m.room=? AND `
+    const book = {...this.notes(project),threads:memory.directory(ws,project)}
+    const query = `SELECT m.id,m.actor,m.body AS question,m.reply,m.status,m.stamp,c.*,coalesce(v.revision,0) AS revision FROM messages m
+      JOIN coordinator_records c ON c.message=m.id LEFT JOIN brief_revisions v ON v.message=m.id WHERE m.room=? AND `
     const entry = (row, brief=false) => {
       if (!row) return null
       const {id,actor,question,reply,status,stamp,sources,partial,task} = row
@@ -167,7 +170,7 @@ class Projects {
         attemptUsd:ws.ledger.summary({threadId:channel(project,actor,brief),turnId:id}).turn
       } : {}
       return {id,actor,question,reply:reply || '',status,stamp,partial:!!partial,
-        stale:completed !== row.completed, ...(brief?{covered:row.completed}:{}),
+        stale:completed !== row.completed || (brief && row.revision!==book.revision), ...(brief?{covered:row.completed}:{}),
         sources:JSON.parse(sources), ...(task ? {task} : {}), ...cost}
     }
     const chat = ws.all(query + "m.kind='coordinate' AND m.actor=? ORDER BY m.rowid DESC LIMIT 40",
@@ -177,7 +180,7 @@ class Projects {
       "m.kind='brief' AND m.status='done' ORDER BY m.rowid DESC LIMIT 1",project), true) : null
     const saved=brief?.status==='done'?brief:previousBrief
     const newResults=saved?completed-saved.covered:0
-    return {project, completed, brief, previousBrief, chat, newResults, activity:this.activity(project,newResults),
+    return {project, completed, memory:book, brief, previousBrief, chat, newResults, activity:this.activity(project,newResults),
       running:[...ws.running.values()].filter(r => r.coordinator).length}
   }
 }

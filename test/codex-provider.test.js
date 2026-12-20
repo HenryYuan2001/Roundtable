@@ -10,7 +10,7 @@ const childProcess = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
-const { CodexProvider } = require('../src/codex-provider')
+const { CodexProvider, coordinatorReadTool, coordinatorReadGuidance } = require('../src/codex-provider')
 
 const secret = 'stub-private-test-key'
 const usage = (inputTokens, cachedInputTokens, outputTokens) =>
@@ -367,6 +367,129 @@ test('concurrent coordinator questions and the shared brief have independent pro
   }
   assert.doesNotMatch(JSON.stringify(requests), /unrelated|untrusted-session/)
   assert.deepEqual(fs.readdirSync(settings.root), [])
+})
+
+// Replay the 0.179.0 request sequence captured by the native loopback test.
+function sourceLookup(list, edit = () => {}) {
+  let turn, tail, i = 0, source
+  return (req, messages) => {
+    if (req.method === 'turn/start') {
+      i = 0
+      turn = {threadId:req.params.threadId, turnId:messages[0].result.turn.id}
+      tail = messages.splice(-2)
+    } else if (req.result?.contentItems) {
+      const item = { ...source, type:'dynamicToolCall', id:source.callId, ...req.result,
+        status:req.result.success ? 'completed' : 'failed' }
+      messages.push({method:'item/completed',params:{...turn,item}})
+      i++
+      const total = usage(10+10*i,4+2*i,5+4*i)
+      messages.push({method:'thread/tokenUsage/updated',params:{...turn,tokenUsage:{total}}})
+    } else return
+    if (i === list.length) messages.push(...tail)
+    else {
+      source = {namespace:null,tool:'read_exchange',arguments:list[i],callId:'source-'+i}
+      const item = {...source, type:'dynamicToolCall', id:source.callId, status:'inProgress'}
+      messages.push({method:'item/started',params:{...turn,item}},
+        {method:'item/tool/call',id:i,params:{...turn,...source}})
+    }
+    edit(messages,i)
+  }
+}
+
+test('the coordinator can read three citation pages and meters each native response', async t => {
+  const lookups = [{index:2},{index:2,offset:3000},{index:1,offset:4}]
+  const { provider, requests, charged } = fixture(t, sourceLookup(lookups))
+  const received = []
+  const answer = await provider.coordinate({prompt:'Details from [2] and [1]',onUsage:u=>charged.push(u),
+    readExchange:args=>{received.push(args); return {text:'evidence-'+args.index}}})
+  assert.deepEqual(answer,{reply:'Answer 1'})
+  assert.deepEqual(received,[{index:2,offset:0}, ...lookups.slice(1)])
+  const init = requests.find(r=>r.method==='thread/start').params
+  assert.deepEqual(init.dynamicTools,[coordinatorReadTool])
+  assert.equal(init.isolatedDynamicTools,true)
+  assert.ok(init.developerInstructions.includes(coordinatorReadGuidance))
+  assert.equal(init.useSearchMcp,false)
+  assert.equal(init.sandbox,'read-only')
+  const sent = requests.filter(r=>r.result)
+  assert.deepEqual(sent,lookups.map(({index},id)=>({id,result:{
+    success:true,contentItems:[{type:'inputText',text:JSON.stringify({text:'evidence-'+index})}]
+  }})))
+  assert.deepEqual(charged,[usage(10,4,3),usage(10,4,5),usage(20,6,9),usage(30,8,13),usage(40,10,17)])
+})
+
+test('invalid arguments and unavailable citations return a generic failure without disclosing data', async t => {
+  let args
+  const { provider, requests } = fixture(t,(req,messages,child)=>{
+    if (req.method==='turn/start') child.lookup = sourceLookup([args])
+    child.lookup?.(req,messages)
+  })
+  const invoked=[]
+  const options = {prompt:'Inspect the evidence.',onUsage:()=>{},readExchange:({index})=>{
+    invoked.push(index)
+    if(index===4) return {text:secret}
+    if(index===5) return {text:'x'.repeat(21000)}
+    throw new Error('Internal error '+secret)
+  }}
+  for (args of [null,{},['x'],{index:'1'},{index:0},{index:1.5},{index:1,offset:-1},{index:2,offset:null},
+      {index:1,offset:1.2},{index:1,room:'unrelated'}, {index:3},{index:4},{index:5}]) {
+    await provider.coordinate(options)
+    const sent = requests.at(-1).result
+    assert.equal(sent.success,false)
+    assert.match(sent.contentItems[0].text,/Source unavailable/)
+    assert.ok(!JSON.stringify(sent).includes(secret))
+  }
+  assert.deepEqual(invoked,[3,4,5])
+})
+
+test('lookup requires the correct session, native event sequence and a complete usage report', async t => {
+  let edit
+  const { provider, calls } = fixture(t,(req,messages,child)=>{
+    if (req.method==='turn/start') child.lookup = sourceLookup([{index:1}],edit)
+    child.lookup?.(req,messages)
+  })
+  const reads=[]
+  const opts={prompt:'Inspect a cited excerpt',onUsage:()=>{},readExchange:args=>{reads.push(args);return {text:'record'}}}
+  await assert.rejects(provider.summarize(opts), /Invalid summary/)
+  await assert.rejects(provider.coordinate({...opts,readExchange:true}), /Invalid coordinator/)
+  assert.equal(calls.length,0)
+  await assert.rejects(provider.coordinate({...opts,readExchange:undefined}), /coordinator failed/)
+  for (edit of [
+    m=>{m.at(-1).method='item/fileChange/requestApproval'},
+    m=>{m.at(-1).params.tool='shell'},
+    m=>{m.at(-1).params.namespace='unexpected'},
+    m=>{m.at(-1).params.threadId='other'},
+    m=>{m.at(-1).params.turnId='other'},
+    m=>{m.at(-1).params.arguments={index:2}},
+    m=>{m.at(-1).params.callId='unbound'},
+    m=>{m.splice(-2,1)},
+  ]) await assert.rejects(provider.coordinate(opts), /coordinator failed/)
+  assert.equal(reads.length,0)
+  for (edit of [
+    (m,i)=>{if(i===0)m.push(m.at(-1))},
+    (m,i)=>{if(i===1)m.shift()},
+    (m,i)=>{if(i===1)m[0].params.item.success=false},
+    (m,i)=>{if(i===1)m.splice(1,1)}
+  ]) await assert.rejects(provider.coordinate(opts), /coordinator failed/)
+  assert.equal(reads.length,4)
+})
+
+test('a fourth lookup returns a refusal without dispatching and further retries are blocked', async t => {
+  const {provider,requests}=fixture(t,(req,messages,child)=>{
+    if (req.method==='turn/start') {
+      const n=Number(req.params.input[0].text)
+      child.lookup=sourceLookup(Array.from({length:n},(_,i)=>({index:i+1})))
+    }
+    child.lookup?.(req,messages)
+  })
+  const reads=[]
+  const run=prompt=>provider.coordinate({prompt,onUsage:()=>{},
+    readExchange:args=>{reads.push(args.index);return {text:'page'}}})
+  assert.deepEqual(await run('4'),{reply:'Answer 1'})
+  assert.equal(requests.at(-1).result.success,false)
+  assert.match(requests.at(-1).result.contentItems[0].text,/Read limit reached/)
+  assert.deepEqual(reads,[1,2,3])
+  await assert.rejects(run('5'), /coordinator failed/)
+  assert.deepEqual(reads,[1,2,3,1,2,3])
 })
 
 test('a cancelled coordinator request cannot stop another member or a study with the same title', async t => {
