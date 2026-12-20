@@ -192,10 +192,24 @@ try{
   assert.deepEqual(summary,{reply:'A separate summary [1].'})
 }finally{if(failure)throw failure}
 assert.ok(summaryUsage.at(-1)?.inputTokens>0)
+// Private follow-ups use fresh, isolated Codex workers. Neither an earlier
+// research session nor a summary provides an implicit source of evidence.
+const coordinatorUsage=[]
+queue.push({text:'The cited exchange reports a sum of three [1].',check:(txt,tools)=>{
+  assert.match(txt,/private-follow-up/)
+  assert.doesNotMatch(txt,/Run the analysis|result\.txt|summarize-only-this-exchange|A separate summary/)
+  assert.deepEqual(tools??[],[])
+}})
+try{
+  const answer=await provider.coordinate({prompt:'private-follow-up, source [1] reports a sum of three',
+    onUsage:u=>coordinatorUsage.push(u)})
+  assert.deepEqual(answer,{reply:'The cited exchange reports a sum of three [1].'})
+}finally{if(failure)throw failure}
+assert.ok(coordinatorUsage.at(-1)?.inputTokens>0)
 assert.equal(scratch.length,workers)
 assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
-queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary/)
+queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange/)
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
 assert.equal(b.sessionId,a.sessionId)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')

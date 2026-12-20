@@ -21,6 +21,8 @@ const staticFiles=new Map([
   ['/src/transcript.js',['src/transcript.js','text/javascript']],
   ['/src/transfer.js',['src/transfer.js','text/javascript']],
   ['/src/demo.js',['src/demo.js','text/javascript']],
+  ['/src/coordinator-view.js',['src/coordinator-view.js','text/javascript']],
+  ['/src/coordinator.css',['src/coordinator.css','text/css']],
   ['/src/demo.css',['src/demo.css','text/css']]
 ])
 function json(res,status,value) {
@@ -154,8 +156,11 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
   })
   // One presence lease per tab. The long poll renews it before it expires.
   const views=new Map()
-  function watch(user,view,thread){
-    if(!view||!/^[0-9a-f-]{36}$/.test(view)||!thread||!workspace.get('SELECT id FROM threads WHERE id=?',thread))return
+  function watch(user,view,selected,coordinating){
+    if(!view||!/^[0-9a-f-]{36}$/.test(view)||!selected)return
+    const project=workspace.projects.projectOf(selected)
+    if(!project)return
+    const thread=coordinating?'project:'+project:selected
     const key=user+'/'+view
     const previous=views.get(key)
     if(previous?.thread===thread){previous.timer.refresh();return}
@@ -279,7 +284,7 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
       }
       if(get&&route==='/api/state'){
         const selected=url.searchParams.get('room')??undefined
-        watch(actor,url.searchParams.get('view'),selected)
+        watch(actor,url.searchParams.get('view'),selected,url.searchParams.get('coordinator')==='1')
         if(url.searchParams.get('after')===revisionFor(selected))await waitForChange(res,selected)
         if(res.destroyed||!server.listening)return
         verify()

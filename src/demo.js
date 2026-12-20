@@ -3,6 +3,8 @@ const root=document.getElementById('tc-room')
 const q=s=>root.querySelector(s), all=s=>Array.from(root.querySelectorAll(s))
 const shell=q('.shell'), qa=q('.question'), say=q('.say')
 const paths={
+lock:'M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0v3m-4 5v2',
+plus:'M12 5v14M5 12h14',
 bring:'M12 16V3m-5 8 5 5 5-5M3 12v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7',
 link:'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 4a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
 copy:'M9 7h9a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3ZM3 16V6a3 3 0 0 1 3-3h9',
@@ -49,12 +51,15 @@ const tag=u=>'<span class="av c'+tone(u)+'">'+esc(initials(u))+'</span>'
 const time=ms=>new Date(ms).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})
 let state,token,paired,google,online=false,creating=false
 let cur,target=new URLSearchParams(location.search).get('room')||'cycle'
+let coordinating=false,wantCoordinator=new URLSearchParams(location.search).get('coordinator')==='1'
+let createProject=false
 let jump,filter='all',poll,forkPoint
 const view=crypto.randomUUID()
 const people=q('.people'),start=q('.start'),search=q('.find input')
 let narrow=root.clientWidth<768,discussion=!narrow,vanish=false
 const drafts=new Map(),files=new Map(),pending=new Set()
 const room=()=>state?.rooms.find(r=>r.id===cur)
+const study=()=>state?.projects?.find(p=>p.id===room()?.project)
 function draft(){
   if(!drafts.has(cur))drafts.set(cur,{q:'',s:'',refs:[]})
   return drafts.get(cur)
@@ -74,6 +79,29 @@ function signIn(){
     history.replaceState(null,'','/')
   }
   connected(false,'Sign in to continue')
+}
+// A shared link needs just the room and view after Google returns to "/".
+// Never store the original URL, invitation fragment or a redirect target.
+const signInView='roundtable-return-v1'
+const validRoom=id=>typeof id==='string'&&/^[a-zA-Z0-9-]{1,80}$/.test(id)
+function rememberView(){
+  try{
+    const room=new URLSearchParams(location.search).get('room')
+    sessionStorage.removeItem(signInView)
+    if(validRoom(room))sessionStorage.setItem(signInView,JSON.stringify({room,coordinator:wantCoordinator,stamp:Date.now()}))
+  }catch{} // Storage may be disabled.
+}
+function restoreView(signedIn){
+  try{
+    const saved=sessionStorage.getItem(signInView)
+    sessionStorage.removeItem(signInView)
+    if(!signedIn||location.search||location.hash||!saved)return
+    const item=JSON.parse(saved),age=Date.now()-item.stamp
+    if(validRoom(item.room)&&age>=0&&age<600000){
+      target=item.room
+      wantCoordinator=item.coordinator===true
+    }
+  }catch{}
 }
 function connected(value,label){
   online=value
@@ -223,7 +251,7 @@ function waitReason(r){
     return 'Replying to '+who+'. You can send your draft after this turn.'
   }
   if(state.policy.reserveBlocked)return 'The lab cannot reserve funds for another run. You can still draft or discuss.'
-  if(state.policy.maxParallel>0&&state.rooms.filter(t=>t.busy).length>=state.policy.maxParallel)
+  if(state.policy.maxParallel>0&&state.rooms.filter(t=>t.busy).length+state.coordinator.running>=state.policy.maxParallel)
     return 'The lab is busy. You can draft now and send when a run finishes.'
   return ''
 }
@@ -237,11 +265,12 @@ function controls(){
   qa.disabled=say.disabled=!room()||target!==cur
   q('.roster').disabled=!state
   q('.upload').disabled=!ready||!project?.data||!!room()?.busy||!!project?.uploading
-  all('[data-do="new"],[data-do="import"],[data-do="transferOut"]').forEach(b=>b.disabled=!ready||creating)
+  all('[data-do="newProject"],[data-do="new"],[data-do="import"],[data-do="transferOut"]').forEach(b=>b.disabled=!ready||creating)
   q('[data-do="post"]').disabled=!ready||pending.has('post'+cur)||!say.value.trim()
   const unavailable=!ready||blocked||!!reason||!!room()?.busy||pending.has('summary'+cur)||pending.has('ask'+cur)
   q('[data-do="ask"]').disabled=unavailable||(!qa.value.trim()&&!draft().refs.length)
   q('[data-do="summary"]').disabled=unavailable
+  if(coordinating)coordinator.controls(ready)
   polish()
 }
 function reference(){
@@ -639,19 +668,20 @@ function showTab(to){
   if(tab==='chat')showTurns(false)
 }
 const picker=window.personalPicker
-function labSubmission(){
+function labSubmission(group=room()?.project){
   const currentActor=state?.actor
   return async cmd=>{
     if(!currentActor||currentActor!==state?.actor)throw Error('Check the current lab account.')
-    const result=await api('actions',cmd)
+    const result=await api('actions',{...cmd,project:group})
     search.value=''
     filter='all'
     select(result.id)
   }
 }
+let importTarget
 const transfer=window.setupTransfer({
   download,toast,polish,
-  submit:cmd=>picker.popup?picker.publish(cmd):labSubmission()(cmd)
+  submit:cmd=>picker.popup?picker.publish(cmd):importTarget(cmd)
 })
 const log=q('.log')
 const nearBottom=()=>log.scrollHeight-log.clientHeight-log.scrollTop<60
@@ -721,18 +751,32 @@ function list(){
   const custom=filter!=='all'&&!mine
   q('.filterTag').hidden=!custom
   if(custom)q('.filterTag').innerHTML=esc(name(filter))+ico('close')
-  const visible=state.rooms.filter(r=>(filter==='all'||r.author===(mine?state.actor:filter))&&
-    (r.title+' '+name(r.author)).toLowerCase().includes(query))
-  markup(q('.threads'),visible.map(r=>{
+  const groups=new Map(state.projects.map(p=>[p.id,{...p,rooms:[]}]))
+  const who=mine?state.actor:filter
+  for(const r of state.rooms){
+    const group=groups.get(r.project)
+    const members=r.contributors||[r.author]
+    if(!group||filter!=='all'&&!members.includes(who))continue
+    if([group.title,r.title,...members.map(name)].join(' ').toLowerCase().includes(query))group.rooms.push(r)
+  }
+  const threadRow=r=>{
     const count=state.watching[r.id]?.length||0
     const viewers=count?'<span class="watchers">'+count+' viewing</span>':''
-    return '<button class="row thread" data-room="'+r.id+'" aria-current="'+(r.id===cur)+'"><span>'+
+    return '<button class="row thread" data-room="'+r.id+'" aria-current="'+(!coordinating&&r.id===cur)+'"><span>'+
       (r.parent?ico('fork'):'')+esc(r.title)+'</span><small>'+esc(name(r.author))+(r.busy?'<span class="watchers">Running</span>':viewers)+'</small></button>'
+  }
+  markup(q('.threads'),[...groups.values()].filter(p=>p.rooms.length).map(p=>{
+    const label=esc(p.title).replaceAll('"','&quot;')
+    return '<section class="projectGroup"><div class="bar">'+
+      '<button class="projectHeading" data-coordinator="'+p.id+'" title="Open coordinator for '+label+
+      '" aria-current="'+(coordinating&&p.id===room().project)+'">'+ico('folder')+'<span>'+esc(p.title)+'</span></button>'+
+      '<button class="iconButton" data-do="new" data-group="'+p.id+'" aria-label="New thread in '+label+'" title="New thread">'+ico('plus')+'</button>'+
+      '</div>'+p.rooms.map(threadRow).join('')+'</section>'
   }).join('')||'<div class="empty">No matching research</div>')
   polish()
 }
 function roster(){
-  const watching=state.watching[cur]||[]
+  const watching=state.watching[coordinating?'project:'+study().id:cur]||[]
   const users=Object.keys(state.members)
   q('.memberTotal').textContent=users.length
   const sorted=[...new Set([...watching,state.actor,...users])]
@@ -744,13 +788,21 @@ function roster(){
   markup(q('.memberList'),sorted.map(id=>{
     const here=watching.includes(id)
     const active=Object.keys(state.watching).find(k=>state.watching[k].includes(id))
-    const where=state.rooms.find(r=>r.id===active)?.title
-    const status=here?'Viewing this thread':where?'Viewing '+where:'Browse research'
-    const launch=!google&&!paired&&id!==state.actor?'<a class="openAs" href="/?room='+cur+'#'+id+'" target="_blank" rel="noopener" aria-label="Open demo tab as '+esc(initials(id)).replaceAll('"','&quot;')+'">'+ico('open')+'</a>':''
+    const project=state.projects.find(p=>'project:'+p.id===active)
+    const where=project?project.title+' · Coordinator':state.rooms.find(r=>r.id===active)?.title
+    const status=here?(coordinating?'Viewing this coordinator':'Viewing this thread'):where?'Viewing '+where:'Browse research'
+    const link=coordinating?study().id+'&amp;coordinator=1':cur
+    const launch=!google&&!paired&&id!==state.actor?'<a class="openAs" href="/?room='+link+'#'+id+'" target="_blank" rel="noopener" aria-label="Open demo tab as '+esc(initials(id)).replaceAll('"','&quot;')+'">'+ico('open')+'</a>':''
     return '<div class="peer"><button data-person="'+id+'">'+tag(id)+'<span>'+esc(name(id))+(id===state.actor?' (you)':'')+'<small class="'+(here?'live':'')+'">'+esc(status)+'</small></span></button>'+launch+'</div>'
   }).join(''))
   polish()
 }
+const coordinator=window.setupProjectCoordinator({
+  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,
+  current:()=>state,
+  open:(id,point)=>select(id,point),
+  refreshControls:()=>controls()
+})
 function render(reset=false){
   const who=state.actor
   const {paused,reached,limitUsd}=state.policy
@@ -758,8 +810,19 @@ function render(reset=false){
   setText(q('.hold'),(reached?'Lab estimate reached the threshold.':'New runs are paused.')+' You can still discuss research.')
   q('.limit').hidden=limitUsd===null
   q('.limit').textContent='New runs pause at $'+limitUsd+'. A run in progress may exceed this threshold.'
-  setText(q('.topic'),room().title)
-  setText(q('.byline'),room().source?'Imported by '+name(room().author)+' · '+room().source:room().author?'Started by '+name(room().author):'Shared research')
+  const group=study()
+  setText(q('.people [data-do=share]'),coordinating?'Copy project link':'Copy thread link')
+  shell.classList.toggle('atCoordinator',coordinating)
+  q('.coordinator').hidden=!coordinating
+  q('.coordNew').hidden=!coordinating
+  q('.coordOpen').hidden=coordinating
+  q('.discuss').hidden=coordinating
+  q('.shareHead').title=coordinating?'Copy project link':'Copy thread link'
+  q('.shareHead').setAttribute('aria-label',q('.shareHead').title)
+  setText(q('.topic'),coordinating?group.title:room().title)
+  const author=room().source?'Imported by '+name(room().author)+' · '+room().source:room().author?'Started by '+name(room().author):'Shared research'
+  const groupSize=state.rooms.filter(r=>r.project===group.id).length
+  setText(q('.byline'),coordinating?groupSize+(groupSize===1?' thread':' threads')+' · Shared with lab':group.title+' · '+author)
   const parent=state.rooms.find(r=>r.id===room().parent)
   q('.lineage').hidden=!parent
   if(parent)markup(q('.lineage'),ico('fork')+'Forked from <button data-source="'+parent.id+'">'+esc(parent.title)+'</button>')
@@ -769,7 +832,7 @@ function render(reset=false){
     hideOptions()
     qa.value=draft().q
     say.value=draft().s
-    history.replaceState(null,'','/?room='+cur+(paired||google?'':'#'+who))
+    history.replaceState(null,'','/?room='+(coordinating?group.id+'&coordinator=1':cur)+(paired||google?'':'#'+who))
   }
   layout()
   for(const key of ['turn','thread','member','group']){
@@ -780,21 +843,28 @@ function render(reset=false){
   if(reset)tab='chat'
   showTurns(reset)
   secondary()
+  if(coordinating)coordinator.render(reset)
   preview()
   fill('.notes',room().posts.map(post).join('')||'<div class="empty">Start the discussion</div>',reset)
   reference()
   if(jump){
     const el=q('[data-turn="'+jump+'"]')
-    if(el)el.scrollIntoView({block:'center'})
+    if(el){el.tabIndex=-1;focus(el);el.scrollIntoView({block:'center'});latest()}
     jump=null
   }
 }
-function select(id,point){
+function select(id,point,toCoordinator=false){
   shell.classList.remove('railShown')
   if(narrow)discussion=false
   layout()
-  if(point)jump=point
+  jump=point
+  wantCoordinator=toCoordinator
   target=id
+  if(id===cur){
+    coordinating=toCoordinator
+    render(true)
+    controls()
+  }
   controls()
   poll?.abort()
 }
@@ -816,7 +886,12 @@ async function sync(){
         webSearch=mode.search
         paired=mode.paired
         google=!!mode.google
+        if(google)restoreView(mode.signedIn)
         if(google&&!mode.signedIn)return signIn()
+        if(!google&&!paired){
+          setText(q('.coordPersonal p'),'Anyone using this demo profile can see its questions. They stay out of the shared brief and research threads.')
+          setText(q('.coordPrivacy'),'Demo profile')
+        }
         q('.addMember').hidden=paired||google
         q('[data-do=logout]').hidden=!google
         if(mode.mode!=='demo-only'){
@@ -836,6 +911,7 @@ async function sync(){
       }
       if(!options)options=await api('models')
       const query=new URLSearchParams({room:target,view})
+      if(wantCoordinator)query.set('coordinator','1')
       if(cur===target&&state&&!jump)query.set('after',state.revision)
       poll=new AbortController()
       const signal=AbortSignal.any([poll.signal,AbortSignal.timeout(25000)])
@@ -844,7 +920,12 @@ async function sync(){
       if(!online)warn()
       shell.hidden=false
       if(next.rooms){
-        const reset=cur!==next.current
+        if(wantCoordinator&&next.current!==target){
+          wantCoordinator=false
+          warn('This project link is unavailable. Showing a lab thread instead.')
+        }
+        const reset=cur!==next.current||coordinating!==wantCoordinator
+        coordinating=wantCoordinator
         cur=target=next.current
         state=next
         render(reset)
@@ -909,16 +990,21 @@ async function send(kind){
     }
   }finally{pending.delete(lock);controls()}
 }
-function begin(point){
+function begin(point,newProject=false,group=room()?.project){
   if(!online||creating)return
   forkPoint=point
-  q('#start-title').textContent=point?'Fork research':'New research'
+  createProject=newProject
+  q('#start-title').textContent=point?'Fork research':newProject?'New project':'New thread'
+  q('.startProject').hidden=!!point||newProject
+  q('#start-project').replaceChildren(...state.projects.map(p=>new Option(p.title,p.id,false,p.id===group)))
+  setText(q('label[for="new-title"]'),newProject?'Project name':'Thread title')
   const box=q('#new-title')
+  box.placeholder=newProject?'Name your project':'Name your research'
   box.value=point?('Fork of '+room().title).slice(0,88):''
   const n=point?room().turns.filter(m=>m.status==='done').findIndex(m=>m.id===point)+1:0
-  q('.subtitle').textContent=point?'Keep answers and files through turn '+n+'. Later turns and lab discussion stay in the original. The fork is visible to everyone in the lab.':'Everyone in the lab can follow, contribute to, or fork this thread.'
-  q('[data-do=create]').textContent=point?'Create fork':'Create thread'
-  q('.bringInline').hidden=!!point
+  q('.subtitle').textContent=point?'Keep answers and files through turn '+n+'. Later turns and lab discussion stay in the original. The fork is visible to everyone in the lab.':newProject?'Start a shared project with its own coordinator and first research thread.':'Everyone in the lab can follow, contribute to, or fork this thread.'
+  q('[data-do=create]').textContent=point?'Create fork':newProject?'Create project':'Create thread'
+  q('.bringInline').hidden=!!point||newProject
   start.showModal()
   warn()
   box.focus()
@@ -931,11 +1017,11 @@ async function createRoom(){
   controls()
   try{
     const body=q('#new-title').value.trim()
-    const id=await action(forkPoint?{kind:'fork',point:forkPoint,room:cur,body}:{kind:'create',body})
+    const id=await action(forkPoint?{kind:'fork',point:forkPoint,room:cur,body}:createProject?{kind:'project',body}:{kind:'create',body,project:q('#start-project').value})
     start.close()
     search.value=''
     filter=filter==='mine'?'mine':'all'
-    select(id)
+    select(id,null,createProject)
   }finally{creating=b.disabled=false;controls()}
 }
 async function fileToggle(id){
@@ -989,6 +1075,7 @@ async function click(ev){
     b.disabled=true
     try{
       const {url}=await api('google/start',{})
+      rememberView()
       location.assign(url)
     }finally{b.disabled=false}
     return
@@ -1007,12 +1094,19 @@ async function click(ev){
   }
   if(a.do==='share'&&room()){
     const link=new URL('/',location.origin)
-    link.searchParams.set('room',cur)
+    link.searchParams.set('room',coordinating?room().project:cur)
+    if(coordinating)link.searchParams.set('coordinator','1')
     try{
       await navigator.clipboard.writeText(link.href)
-      if(people.open){b.textContent='Copied';setTimeout(()=>{b.textContent='Copy thread link'},1800)}
-      else toast('Thread link copied')
+      if(people.open){b.textContent='Copied';setTimeout(()=>{b.textContent=coordinating?'Copy project link':'Copy thread link'},1800)}
+      else toast(coordinating?'Project link copied':'Thread link copied')
     }catch{window.prompt('Copy the link for members of this lab',link.href)}
+  }
+  if(room()&&(a.coordinator||a.do==='projectHome'||a.do==='askAboutThread')){
+    const about=a.do==='askAboutThread'
+    if(about)coordinator.prioritize(cur)
+    select(a.coordinator&&a.coordinator!==room().project?a.coordinator:cur,null,true)
+    if(about)focus(q('.coordQuestion'))
   }
   if(a.tab&&state)showTab(a.tab)
   if(a.do==='openChat')showTab('chat')
@@ -1029,8 +1123,9 @@ async function click(ev){
   }
   if(a.do==='latest')log.scrollTop=log.scrollHeight
   if(a.do==='import'&&room()){
+    importTarget=labSubmission(start.open?q('#start-project').value:room().project)
     if(start.open)start.close()
-    if(!picker.requestRemote(labSubmission()))transfer.open(null,name(state.actor),state.mode)
+    if(!picker.requestRemote(importTarget))transfer.open(null,name(state.actor),state.mode)
   }
   if(a.do==='transferOut'&&room())transfer.open(room(),name(state.actor),state.mode,name)
   if(a.jump){
@@ -1060,7 +1155,7 @@ async function click(ev){
   }
   if(a.do==='showNav'){vanish=false;shell.classList.add('railShown')}
   if(a.do==='hideNav'){vanish=true;shell.classList.remove('railShown')}
-  if(a.do==='new'||a.fork)begin(a.fork)
+  if(a.do==='new'||a.do==='newProject'||a.fork)begin(a.fork,a.do==='newProject',a.group)
   if(a.do==='create')await createRoom()
   if(a.room){if(a.room===cur)showTab('chat');select(a.room)}
   if(a.source){filter='all';search.value='';select(a.source,room().point)}

@@ -10,6 +10,7 @@ const ProjectMeter = require('./cost-meter')
 const { demoReply } = require('./demo-provider')
 const { summaryPrompt, demoSummary } = require('./study-summary')
 const { ProjectFiles } = require('./project-files')
+const { Projects, channel } = require('./projects')
 
 const members = Object.freeze({maya:'Maya Chen',alex:'Alex Rivera',jordan:'Jordan Lee'})
 const rates = Object.freeze({input:2, cached:0.25, output:8})
@@ -79,7 +80,7 @@ function selection(provider,cmd,explicit){
 // export, tool log, foreign author or claimed model session cannot be stored.
 function importRequest(cmd){
   const {body,source,turns}=cmd
-  if(Object.keys(cmd).some(k=>!['id','kind','body','source','turns'].includes(k)))refuse('Unexpected import field.')
+  if(Object.keys(cmd).some(k=>!['id','kind','body','source','turns','project'].includes(k)))refuse('Unexpected import field.')
   if(!['Codex','ChatGPT','Roundtable','Team Codex','Text'].includes(source))refuse('Choose a supported source.')
   if(typeof body!=='string'||!body.trim()||!body.isWellFormed()||Array.from(body).length>88||/[\x00-\x1f\x7f]/.test(body)){
     refuse('Enter a single-line title of up to 88 characters.')
@@ -94,7 +95,7 @@ function importRequest(cmd){
     if(length>100000)refuse('Select up to 100,000 characters of conversation.',413)
   }
   // Store only a stable receipt for retries, not a second copy of the text.
-  const data=JSON.stringify([body,source,turns.map(t=>[t.body,t.reply])])
+  const data=JSON.stringify([body,source,turns.map(t=>[t.body,t.reply]),...(cmd.project===undefined?[]:[cmd.project])])
   return 'import:'+createHash('sha256').update(data).digest('hex')
 }
 
@@ -191,6 +192,7 @@ class Workspace {
     this.ledger=new UsageLedger(events,{searchUsd:provider.searchUsd??0.01})
     this.baselines=new Map(events.map(e=>[e.threadId,e.total]))
     if(!this.get('SELECT id FROM threads LIMIT 1')) this.seed()
+    this.projects=new Projects(this,refuse)
   }
   get(sql,...args){return this.db.prepare(sql).get(...args)}
   all(sql,...args){return this.db.prepare(sql).all(...args)}
@@ -224,9 +226,11 @@ class Workspace {
       add('diameter-sample',c,'ask','How does an extra edge change the mean distance in an 8-node cycle?',105,'diameter')
     })
   }
-  addThread(id,title,author,parent=null,point=null){
+  addThread(id,title,author,parent=null,point=null,project,projectTitle=title){
     this.run('INSERT INTO threads(id,title,author,parent,point,created) VALUES(?,?,?,?,?,?)',
       id,title,author,parent,point,Date.now())
+    // The initial seed is mapped together with any old threads on startup.
+    this.projects?.attach(id,projectTitle,author,parent?this.projects.projectOf(parent):project)
   }
   addDemoMember(name){
     if(typeof name!=='string'||!name.trim()||name.length>48||/[\x00-\x1f]/.test(name))refuse('Enter a name of up to 48 characters.')
@@ -313,10 +317,12 @@ class Workspace {
     return {...saved,...cost,status}
   }
   state(actor,selected){
-    const rooms=this.all(`SELECT t.id,t.title,t.author,t.parent,t.point,t.created,
+    const rooms=this.all(`SELECT t.id,t.title,t.author,t.parent,t.point,t.created,p.project,
+      GROUP_CONCAT(DISTINCT CASE WHEN m.kind='ask' THEN m.actor END) AS askers,
       COALESCE(h.revision,0) AS revisionFiles,
       COALESCE(MAX(m.stamp),t.created) AS updated,COUNT(m.id) AS activity,MAX(x.source) AS source
-      FROM threads t LEFT JOIN messages m ON t.id=m.room AND m.kind!='summary' LEFT JOIN imported x ON x.message=m.id
+      FROM threads t JOIN project_rooms p ON t.id=p.room
+      LEFT JOIN messages m ON t.id=m.room AND m.kind IN ('ask','post') LEFT JOIN imported x ON x.message=m.id
       LEFT JOIN project_heads h ON h.room=t.id
       GROUP BY t.id ORDER BY updated DESC,t.rowid DESC`)
     const current=rooms.some(r=>r.id===selected)?selected:(rooms.find(r=>r.id==='cycle')||rooms[0]).id
@@ -326,6 +332,8 @@ class Workspace {
       return msg
     }
     for(const r of rooms){
+      r.contributors=[...new Set([r.author,...(r.askers?.split(',')||[])].filter(Boolean))]
+      delete r.askers
       if(r.source==='Team Codex')r.source='Roundtable'
       const run=this.running.get(r.id)
       r.busy=!!run
@@ -343,7 +351,9 @@ class Workspace {
       }
       r.costs=this.ledger.summary({actor,threadId:r.id,turnId:last?.inherited?undefined:last?.id})
     }
-    return {rooms,current,actor,members:this.members,names:this.names,mode:this.provider.model,policy:this.policy()}
+    const projects=this.all('SELECT id,title,author FROM research_projects ORDER BY rowid DESC')
+    const coordinator=this.projects.state(rooms.find(r=>r.id===current).project,actor)
+    return {rooms,current,actor,projects,coordinator,members:this.members,names:this.names,mode:this.provider.model,policy:this.policy()}
   }
   file(id){return this.get('SELECT name,content FROM files WHERE id=?',id)}
   // Store objects separately from the native session and only publish a
@@ -387,7 +397,7 @@ class Workspace {
     if(this.checkReceipt(actor,id,request))return {id,replay:true}
     this.transaction(()=>{
       this.run('INSERT INTO receipts VALUES(?,?,?)',id,actor,request)
-      this.addThread(id,body.trim(),actor)
+      this.addThread(id,body.trim(),actor,null,null,cmd.project)
       const stamp=Date.now()
       for(const turn of turns){
         const message=randomUUID()
@@ -406,13 +416,109 @@ class Workspace {
     this.changed()
     return {id,replay:false}
   }
+  checkRun(key){
+    const {paused,reached,reserveBlocked,maxParallel}=this.policy()
+    if(paused||reached)refuse('New requests are paused. Lab discussion is still available.',409)
+    if(this.running.has(key))refuse('A reply is in progress. Your draft is saved in this tab.',409)
+    if(maxParallel&&this.running.size>=maxParallel)refuse('Wait for an active lab run to finish. Your draft is saved in this tab.',409)
+    if(reserveBlocked)refuse('The remaining lab budget cannot cover another reservation. Discussion is still available.',409)
+  }
+  forkPrefix(room,point){
+    const rows=this.transcript(room).filter(m=>m.status==='done')
+    const end=rows.findIndex(m=>m.id===point)
+    if(end<0)refuse('Select a completed turn in this thread.')
+    const prefix=rows.slice(0,end+1)
+    const source=this.nativeTurn(point)
+    if(this.provider.validateForkHistory&&!(source&&this.provider.canFork?.(source))){
+      try{this.provider.validateForkHistory(this.context(prefix))}
+      catch{refuse('That fork is too long for the connected provider. Choose an earlier turn.',413)}
+    }
+    return prefix
+  }
+  inherit(id,point,prefix){
+    prefix.forEach((msg,i)=>this.run('INSERT INTO inherited VALUES(?,?,?)',id,i,msg.id))
+    if(this.#projects){
+      const turn=this.get('SELECT snapshot FROM project_turns WHERE message=?',point)
+      if(turn?.snapshot)this.setProjectHead(id,turn.snapshot)
+    }
+  }
+  projectCommand(actor,cmd){
+    const {kind,id,project,room,point,body='',title=''}=cmd
+    const fields={
+      project:['body'], brief:['project'], coordinate:['project','body','room'],
+      delegate:['project','body','title','room','point']
+    }[kind]
+    if(Object.keys(cmd).some(k=>k!=='id'&&k!=='kind'&&!fields.includes(k)))refuse('Unexpected project field.')
+    const brief=kind==='brief', delegate=kind==='delegate'
+    const validTitle=t=>typeof t==='string'&&t.isWellFormed()&&Array.from(t).length<=88&&!/[\x00-\x1f\x7f]/.test(t)
+    if(!validTitle(title)||typeof body!=='string'||!body.isWellFormed()||(!brief&&!body.trim())||
+        /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body)||body.length>(delegate?20000:4000)||
+        (kind==='project'&&!validTitle(body)))refuse('Enter a valid project name or question.')
+    if(delegate&&((room===undefined)!==(point===undefined)||point!==undefined&&typeof point!=='string')){
+      refuse('Select a source thread and a completed exchange together.')
+    }
+    // Do not duplicate private questions in receipts. A retry has exactly
+    // the same effect even after another researcher has updated the project.
+    const request=kind+':'+createHash('sha256').update(JSON.stringify(fields.map(k=>cmd[k]))).digest('hex')
+    if(this.checkReceipt(actor,id,request))return {id,replay:true}
+    const receipt=()=>this.run('INSERT INTO receipts VALUES(?,?,?)',id,actor,request)
+    if(kind==='project'){
+      this.transaction(()=>{
+        receipt()
+        this.addThread(id,'New research',actor,null,null,undefined,body.trim())
+      })
+      this.changed()
+      return {id,replay:false}
+    }
+    const group=this.projects.requireProject(project,room)
+    if(brief&&this.projects.latestBrief(project)?.completed===this.projects.count(project)){
+      receipt()
+      return {id,replay:true}
+    }
+    const key=delegate?id:channel(project,actor,brief)
+    this.checkRun(key)
+    const choice=selection(this.provider,cmd,false)
+    const question=body.trim()
+    const control=new AbortController()
+    let thread,coordinator
+    if(delegate){
+      // An explicit dispatch is the only path from the coordinator into
+      // execution. Atomically publish the new thread and reviewed task.
+      const prefix=room===undefined?null:this.forkPrefix(room,point)
+      const label=title.trim()||Array.from(question.replace(/\s+/g,' ')).slice(0,64).join('')
+      this.transaction(()=>{
+        receipt()
+        this.addThread(id,label,actor,room,point,project)
+        if(prefix)this.inherit(id,point,prefix)
+        thread=this.get('SELECT * FROM threads WHERE id=?',id)
+        this.run("INSERT INTO messages VALUES(?,?,?,'ask',?,'[]',?,'running',NULL)",id,id,actor,question,Date.now())
+        if(choice.reasoningEffort)this.run('INSERT INTO model_choices VALUES(?,?,?)',id,choice.model,choice.reasoningEffort)
+      })
+    }else{
+      if(this.provider.reply!==demo.reply&&typeof this.provider.coordinate!=='function')refuse('Coordinator unavailable for this model provider.',503)
+      if(!this.projects.count(project))refuse('Complete a research exchange in this project first.')
+      coordinator=this.projects.context(group,actor,question,room)
+      const {sources,completed,partial,task}=coordinator
+      this.transaction(()=>{
+        receipt()
+        this.run("INSERT INTO messages VALUES(?,?,?,?,?,'[]',?,'running',NULL)",id,project,actor,kind,question,Date.now())
+        this.run('INSERT INTO coordinator_records VALUES(?,?,?,?,?)',id,completed,JSON.stringify(sources),Number(partial),task??null)
+      })
+      thread={id:key}
+    }
+    this.running.set(key,{id,actor,control,spent:0,coordinator})
+    void this.answer(thread,id,actor,question,[],control.signal,choice,null)
+    this.changed()
+    return {id,replay:false}
+  }
   command(actor,cmd){
     if(!Object.hasOwn(this.members,actor))refuse('Unknown member.',403)
     if(!cmd||typeof cmd!=='object'||Array.isArray(cmd))refuse('Invalid request.')
     const {id,kind,room,body='',refs=[],point}=cmd
     if(typeof id!=='string'||!/^[a-zA-Z0-9-]{12,80}$/.test(id))refuse('Invalid request ID.')
     if(kind==='import')return this.importThread(actor,cmd)
-    if(Object.keys(cmd).some(k=>!['id','kind','room','body','refs','point','model','reasoningEffort'].includes(k)))refuse('Unexpected field.')
+    if(['project','brief','coordinate','delegate'].includes(kind))return this.projectCommand(actor,cmd)
+    if(Object.keys(cmd).some(k=>!(kind==='create'&&k==='project')&&!['id','kind','room','body','refs','point','model','reasoningEffort'].includes(k)))refuse('Unexpected field.')
     const summary=kind==='summary'
     if(summary&&Object.keys(cmd).some(k=>!['id','kind','room'].includes(k)))refuse('Summaries use the shared conversation only.')
     if(!['create','post','ask','fork','summary'].includes(kind)||typeof body!=='string'||body.length>(kind==='ask'?20000:2000))refuse('Invalid message.')
@@ -421,6 +527,7 @@ class Workspace {
     if(kind!=='ask'&&refs.length)refuse('Only questions can include quotes.')
     const explicit=Object.hasOwn(cmd,'model')||Object.hasOwn(cmd,'reasoningEffort')
     const fields=[kind,room,body,refs,point]
+    if(kind==='create'&&cmd.project!==undefined)fields.push(cmd.project)
     if(explicit){
       if(kind!=='ask'||!Object.hasOwn(cmd,'model')||!Object.hasOwn(cmd,'reasoningEffort')||
           typeof cmd.model!=='string'||!cmd.model.trim()||typeof cmd.reasoningEffort!=='string'||!cmd.reasoningEffort.trim()){
@@ -439,15 +546,7 @@ class Workspace {
       thread=typeof room==='string'&&this.get('SELECT * FROM threads WHERE id=?',room)
       if(!thread)refuse('Research thread not found.',404)
       if(kind==='fork'){
-        const rows=this.transcript(room).filter(m=>m.status==='done')
-        const end=rows.findIndex(m=>m.id===point)
-        if(end<0)refuse('Select a completed turn in this thread.')
-        prefix=rows.slice(0,end+1)
-        const source=this.nativeTurn(point)
-        if(this.provider.validateForkHistory&&!(source&&this.provider.canFork?.(source))){
-          try{this.provider.validateForkHistory(this.context(prefix))}
-          catch{refuse('That fork is too long for the connected provider. Choose an earlier turn.',413)}
-        }
+        prefix=this.forkPrefix(room,point)
       }else if(summary){
         // Completed exchanges are immutable and append-only, including a
         // branch's inherited prefix. A second reader never pays for a cache hit.
@@ -461,11 +560,7 @@ class Workspace {
         if(this.provider.reply!==demo.reply&&typeof this.provider.summarize!=='function')refuse('This model provider cannot generate summaries.',503)
       }else if(!text&&!refs.length)refuse('Enter a message first.')
       if(kind==='ask'||summary){
-        const {paused,reached,reserveBlocked,maxParallel}=this.policy()
-        if(paused||reached)refuse('New requests are paused. Lab discussion is still available.',409)
-        if(this.running.has(room))refuse('A reply is in progress. Your draft is saved in this tab.',409)
-        if(maxParallel&&this.running.size>=maxParallel)refuse('Wait for an active lab run to finish. Your draft is saved in this tab.',409)
-        if(reserveBlocked)refuse('The remaining lab budget cannot cover another reservation. Discussion is still available.',409)
+        this.checkRun(room)
         if(!summary&&thread.session)nativeBase=this.nativeBase(room)
         if(!summary&&thread.session&&this.provider.canContinue&&!this.provider.canContinue(room,thread.session,nativeBase)){
           refuse('The native thread is unavailable. Fork a completed turn to continue.',409)
@@ -481,14 +576,8 @@ class Workspace {
       this.run('INSERT INTO receipts VALUES(?,?,?)',id,actor,request)
       if(kind==='create'||kind==='fork'){
         const title=text||(prefix?'Fork of '+thread.title:'New research')
-        this.addThread(id,Array.from(title).slice(0,88).join(''),actor,prefix?room:null,point??null)
-        prefix?.forEach((msg,i)=>this.run('INSERT INTO inherited VALUES(?,?,?)',id,i,msg.id))
-        if(prefix&&this.#projects){
-          // The original message is stable across nested forks. Later uploads
-          // to either room must never change what that turn contained.
-          const turn=this.get('SELECT snapshot FROM project_turns WHERE message=?',point)
-          if(turn?.snapshot)this.setProjectHead(id,turn.snapshot)
-        }
+        this.addThread(id,Array.from(title).slice(0,88).join(''),actor,prefix?room:null,point??null,cmd.project)
+        if(prefix)this.inherit(id,point,prefix)
         return
       }
       this.run('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,NULL)',id,room,actor,kind,
@@ -580,6 +669,16 @@ class Workspace {
       }
     }
     try{
+      if(run.coordinator){
+        const {prompt,demoReply}=run.coordinator
+        const reply=this.provider.reply===demo.reply?demoReply:
+          (await this.provider.coordinate({prompt,onUsage,signal}))?.reply
+        if(!active())return
+        signal.throwIfAborted()
+        if(typeof reply!=='string'||!reply.trim()||reply.length>32000)throw new Error('Invalid coordinator reply')
+        this.run("UPDATE messages SET status='done',reply=? WHERE id=?",reply.trim(),id)
+        return
+      }
       const rows=this.transcript(room)
       if(run.summary){
         const result=await this.summarize(rows,onUsage,signal,choice.model)

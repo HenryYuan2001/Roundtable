@@ -16,7 +16,7 @@ function review(dir,action='status'){
   try{
     db.exec('BEGIN EXCLUSIVE')
     const ledger=new UsageLedger(db.prepare('SELECT event FROM usage ORDER BY rowid').all().map(r=>JSON.parse(r.event)))
-    const incomplete=db.prepare("SELECT COUNT(*) AS n FROM messages WHERE kind IN ('ask','summary') AND status!='done'").get().n
+    const incomplete=db.prepare("SELECT COUNT(*) AS n FROM messages WHERE kind IN ('ask','summary','brief','coordinate') AND status!='done'").get().n
     if(action==='resume-after-review'&&db.prepare("SELECT id FROM messages WHERE status='running' LIMIT 1").get()){
       throw new Error('Unfinished work remains. Restart the service once to mark it interrupted, then stop and review again.')
     }

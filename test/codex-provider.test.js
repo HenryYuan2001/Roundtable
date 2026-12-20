@@ -335,6 +335,61 @@ test('summaries are single-use text sessions, independent of an existing convers
   assert.equal(charged.length, 4)
 })
 
+test('concurrent coordinator questions and the shared brief have independent prompts and usage', async t => {
+  const { provider, calls, requests, settings } = fixture(t, undefined, { catalog: catalog() })
+  const inputs = ['Member A follow-up', 'Member B follow-up', 'Project overview']
+  const charges = inputs.map(() => [])
+  const answers = await Promise.all(inputs.map((prompt, i) => provider.coordinate({
+    prompt, onUsage: u => charges[i].push(u), model: 'second-model', reasoningEffort: 'low',
+    sessionId: 'untrusted-session', threadId: 'study', history: [{body:'unrelated'}]
+  })))
+  assert.deepEqual(answers, inputs.map(() => ({ reply: 'Answer 1' })))
+  assert.deepEqual(charges, inputs.map(() => [usage(10, 4, 3), usage(10, 4, 5)]))
+  assert.equal(new Set(calls.map(c => c.options.env.CODEX_HOME)).size, inputs.length)
+  const starts = requests.filter(r => r.method === 'thread/start')
+  assert.equal(starts.length, inputs.length)
+  for (const {params} of starts) {
+    assert.match(params.developerInstructions, /read-only coordinator.*private conversation history.*\[1\].*separate research thread/i)
+    assert.equal(params.useSearchMcp, false)
+    assert.equal(params.ephemeral, true)
+    assert.equal(params.isolatedDynamicTools, true)
+    assert.deepEqual(params.dynamicTools, [])
+  }
+  const turns = requests.filter(r => r.method === 'turn/start').map(r => r.params)
+  assert.equal(new Set(turns.map(r => r.threadId)).size, inputs.length)
+  assert.deepEqual(turns.map(r => r.input[0].text).sort(), [...inputs].sort())
+  for (const turn of turns) {
+    assert.equal(turn.input.length, 1)
+    assert.equal(turn.model, provider.model)
+    assert.equal(turn.effort, provider.reasoningEffort)
+    assert.deepEqual(turn.environments, [])
+    assert.deepEqual(turn.sandboxPolicy, {type:'readOnly', networkAccess:false})
+  }
+  assert.doesNotMatch(JSON.stringify(requests), /unrelated|untrusted-session/)
+  assert.deepEqual(fs.readdirSync(settings.root), [])
+})
+
+test('a cancelled coordinator request cannot stop another member or a study with the same title', async t => {
+  const { provider, ask, calls } = fixture(t, (req, messages) => {
+    if (req.method === 'turn/start' && req.params.input[0].text === 'Pending') messages.splice(2)
+  })
+  const {sessionId} = await ask({threadId:'coordinator'})
+  const abort = new AbortController()
+  const charged = []
+  const first = provider.coordinate({prompt:'Pending', signal:abort.signal, onUsage: u => {
+    charged.push(u)
+    abort.abort()
+  }})
+  const other = provider.coordinate({prompt:'Other question', onUsage:()=>{}})
+  await assert.rejects(first, /coordinator failed/)
+  assert.deepEqual(await other, {reply:'Answer 1'})
+  assert.deepEqual(charged, [usage(10, 4, 3)])
+  assert.ok(calls[1].child.killed && calls[2].child.killed)
+  assert.ok(provider.canContinue('coordinator', sessionId))
+  await assert.rejects(provider.coordinate({prompt:secret, onUsage:()=>{}}), /Invalid coordinator/)
+  assert.equal(calls.length, 3)
+})
+
 test('research summaries preserve the private API login without enabling the executor, agents or search', async t => {
   t.mock.method(require('../src/research-environment'), 'installation', () => ({}))
   const { provider, calls, requests, settings } = fixture(t, undefined, {persistent:true,research:true,search:'live'})

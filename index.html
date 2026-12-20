@@ -9,6 +9,7 @@
 <link rel="icon" href="src/lab-mark.svg">
 <link rel="stylesheet" href="src/harness.css">
 <link rel="stylesheet" href="src/demo.css">
+<link rel="stylesheet" href="src/coordinator.css">
 <link rel="stylesheet" href="src/transfer.css">
 <script src="src/panels.js" defer></script>
 </head>
@@ -27,7 +28,8 @@
   <div class="shell" hidden>
     <aside class="rail" aria-label="Research library">
       <div class="brand bar"><img src="src/lab-mark.svg" width="27" height="27" alt="">Roundtable<button class="iconButton" data-do="hideNav" aria-label="Collapse sidebar"><span class="ic" data-i="panel"></span></button></div>
-      <button class="row new" data-do="new"><span class="ic" data-i="new"></span><span>New research</span></button>
+      <button class="row new" data-do="newProject"><span class="ic" data-i="folder"></span>New project</button>
+      <button class="row new" data-do="new"><span class="ic" data-i="new"></span>New thread</button>
       <button class="row bring" data-do="import"><span class="ic" data-i="bring"></span>Import chat</button>
       <div class="find"><span class="ic" data-i="search"></span><input type="search" placeholder="Search research" aria-label="Search research or members" maxlength="100"></div>
       <button class="row membersButton" data-do="members"><span class="ic" data-i="users"></span>Lab members<span class="memberTotal"></span></button>
@@ -43,7 +45,8 @@
     </aside>
     <nav class="miniRail" aria-label="Workspace tools">
       <button class="iconButton" data-do="showNav" aria-label="Open research library"><span class="ic" data-i="panel"></span></button>
-      <button class="iconButton" data-do="new" aria-label="New research"><span class="ic" data-i="new"></span></button>
+      <button class="iconButton" data-do="newProject" aria-label="New project" title="New project"><span class="ic" data-i="folder"></span></button>
+      <button class="iconButton" data-do="new" aria-label="New thread" title="New thread"><span class="ic" data-i="new"></span></button>
       <button class="iconButton" data-do="import" aria-label="Import chat"><span class="ic" data-i="bring"></span></button>
       <button class="iconButton" data-do="members" aria-label="Members"><span class="ic" data-i="users"></span></button>
       <div class="grow"></div>
@@ -53,14 +56,56 @@
       <div class="head bar">
         <button class="iconButton leftOpen" aria-label="Expand sidebar" data-do="showNav"><span class="ic" data-i="panel"></span></button>
         <div class="grow"><strong class="topic"></strong><div class="byline"></div></div>
+        <button class="coordOpen" data-do="projectHome" aria-label="Project coordinator" title="Project coordinator"><span class="ic" data-i="model"></span><span>Coordinator</span></button>
         <button class="roster" data-do="members" aria-label="Lab members"></button>
         <button class="iconButton shareHead" data-do="share" aria-label="Copy thread link" title="Copy thread link"><span class="ic" data-i="link"></span></button>
         <button class="iconButton headSettings" data-do="appearance" aria-label="Settings"><span class="ic" data-i="settings"></span></button>
         <button class="discuss" data-do="toggle" aria-controls="tc-discuss"><span class="ic" data-i="right"></span><span class="toggleLabel">Discussion</span></button>
+        <button class="coordNew" data-do="new" aria-label="New thread in this project" title="New thread in this project" hidden><span class="ic" data-i="new"></span><span>New thread</span></button>
       </div>
       <div class="error" role="alert" hidden></div>
       <div class="hold" role="status" hidden></div>
       <div class="columns">
+        <section class="coordinator" aria-label="Project coordinator" hidden>
+          <section class="coordPanel" aria-label="Project brief and personal questions">
+            <div class="coordReading">
+              <div class="bar coordLead">
+                <span class="ic" data-i="model"></span>
+                <h2 class="grow">Project coordinator</h2>
+                <button class="link" data-do="activity">Activity<span class="ic" data-i="right"></span></button>
+              </div>
+              <section class="coordBrief" aria-label="Shared project brief"></section>
+              <div class="coordPersonal">
+                <h3>Your questions</h3>
+                <p class="quiet">Personal to your account. These questions stay out of the shared brief and research threads.</p>
+              </div>
+              <div class="coordMessages" aria-live="polite" aria-relevant="additions"></div>
+            </div>
+            <div class="compose coordComposer">
+              <button class="link coordFocus" data-do="clearFocus" hidden title="Clear thread focus"><span></span><span class="ic" data-i="close"></span></button>
+              <div class="coordWait quiet" role="status" hidden></div>
+              <textarea class="coordQuestion" rows="1" maxlength="4000" aria-label="Ask the project coordinator" placeholder="Ask about this project or find a result…"></textarea>
+              <div class="toolrow">
+                <button class="link" data-do="delegate" title="Start an experiment in a separate shared thread"><span class="ic" data-i="new"></span>Delegate task</button>
+                <div class="grow"></div>
+                <span class="coordPrivacy quiet"><span class="ic" data-i="lock"></span>Personal</span>
+                <button class="send" data-do="coordinate" aria-label="Ask coordinator"><span class="ic" data-i="up"></span></button>
+              </div>
+            </div>
+            <div class="coordCost quiet"></div>
+          </section>
+          <aside class="coordUpdates" aria-label="Project activity">
+            <div class="bar">
+              <h3 class="grow">Project activity</h3>
+              <button class="iconButton" data-do="activity" aria-label="Back to coordinator"><span class="ic" data-i="close"></span></button>
+            </div>
+            <div class="activityPicker">
+              <select aria-label="Filter activity by member" class="activityWho"></select>
+              <span class="quiet activityStatus"></span>
+            </div>
+            <div class="activityRows"></div>
+          </aside>
+        </section>
         <section class="main" aria-label="Shared research conversation">
           <nav class="views" aria-label="Thread views">
             <button data-tab="chat" aria-pressed="true">Chat</button>
@@ -88,6 +133,7 @@
               </div>
               <p class="summaryPartial quiet" hidden>Some exchanges were shortened or omitted. Check the original replies for details.</p>
               <div class="summaryBody markdown"></div>
+              <button class="link askFromSummary" data-do="askAboutThread"><span class="ic" data-i="model"></span>Ask the coordinator about this thread</button>
               <details class="summarySources" hidden>
                 <summary></summary>
                 <div></div>
@@ -163,10 +209,25 @@
   <dialog class="start" aria-labelledby="start-title">
     <div class="dialogHead"><strong class="grow" id="start-title">New research</strong><button data-do="dismiss" class="iconButton" aria-label="Close dialog"><span class="ic" data-i="close"></span></button></div>
     <p class="quiet subtitle"></p>
+    <div class="startProject"><label for="start-project">Project</label><select id="start-project"></select></div>
     <label for="new-title">Research title</label>
     <input id="new-title" placeholder="Name your research" maxlength="88">
     <button class="bringInline" data-do="import"><span class="ic" data-i="bring"></span>Import an existing chat</button>
     <div class="buttons"><button data-do="dismiss">Cancel</button><button class="primary" data-do="create">Create</button></div>
+    <p class="problem" role="alert" hidden></p>
+  </dialog>
+  <dialog class="taskDialog" aria-labelledby="task-heading">
+    <div class="dialogHead"><strong class="grow" id="task-heading">Delegate task</strong><button data-do="dismiss" class="iconButton" aria-label="Close dialog"><span class="ic" data-i="close"></span></button></div>
+    <p class="quiet taskTarget"></p>
+    <label for="task-title">Thread title <span class="quiet">(optional)</span></label>
+    <input id="task-title" maxlength="88" placeholder="Name this experiment">
+    <label for="task-body">Task for Codex</label>
+    <textarea id="task-body" rows="5" maxlength="20000" placeholder="Describe the work you want Codex to run…"></textarea>
+    <label for="task-source">Starting point</label>
+    <select id="task-source"></select>
+    <p class="taskScope quiet"></p>
+    <p class="taskWait quiet" role="status" hidden></p>
+    <div class="buttons"><button data-do="dismiss">Cancel</button><button class="primary" data-do="dispatch" disabled>Start research</button></div>
     <p class="problem" role="alert" hidden></p>
   </dialog>
   <dialog class="appearance" aria-labelledby="appearance-title">
@@ -194,6 +255,7 @@
 <script src="src/transcript.js" defer></script>
 <script src="src/library.js" defer></script>
 <script src="src/transfer.js" defer></script>
+<script src="src/coordinator-view.js" defer></script>
 <script src="src/demo.js" defer></script>
 </body>
 </html>

@@ -9,11 +9,30 @@ Every member can start a study, follow a colleague's conversation, ask the next 
 ## Work together in the browser
 
 1. Open the lab site and sign in with your invited Google account. All members use the same URL. No desktop client, plugin, pairing code or personal OpenAI credential is needed.
-2. Create **New research**, open a colleague's thread or use **Import chat** to share selected text from a personal conversation. Share a thread link with another lab member.
+2. Choose **New project** to create a shared project and its first thread. Use **New thread** to add a conversation to an existing project. **Import chat** lets you share selected text from a personal conversation.
 3. Ask a question. Viewers see the question, progress and answer as it arrives. Anyone can write the next draft. Wait until the reply completes to send it. A competing submission stays in its author's tab for manual review.
 4. Use **Lab discussion** for human messages. Only explicitly quoted messages join an AI question. Use **Fork here** to explore an alternative independently.
 
 In the **research** profile, native Codex manages the conversation, context, branches and tools on the lab server. Each study has its own files and an on-demand Linux environment for Python and shell commands. Roundtable manages membership, shared views, file history and usage accounting.
+
+## Work with a project coordinator
+
+Click a project name in the sidebar or open a colleague's **Copy project link** URL. Every invited member can see the shared research in every project. Project boundaries control which conversations the coordinator reads. The link grants no additional access.
+
+1. Once a thread has a completed answer, choose **Generate brief**. Everyone can read the same saved overview. Select a numbered reference to open that exchange. A fork only contributes its new results, so a finding inherited by many branches appears once.
+2. **Project activity** shows up to 30 recent submissions, including running, completed, stopped and failed work. Filter by **My work** or a colleague's name. **Mine** in the sidebar finds threads you created or contributed research to. When results arrive, look for **New since brief**. Choose **Update brief** when ready. The last successful brief stays available during an update.
+3. In **Your questions**, try *Which assumption did Alex change?* and then *Where did we test it?* Use *Explain [2] in the brief* for a specific source. From a thread's **Summary**, choose **Ask the coordinator about this thread** to focus on it. Clear the focus with the × beside its title.
+4. For a new experiment, select **Delegate task** or use the action below a reply. Review the task text, title and **Starting point**. Choose **Fresh thread** or inherit the conversation and saved files through a particular exchange. **Start research** shares the reviewed task and launches it under your name. The original thread stays intact. Edit any references like “this assumption” into explicit instructions before sending.
+
+### Privacy and context
+
+The server stores coordinator questions by project and member. Other signed-in members do not see your questions in their own coordinator, the shared brief, activity or exports. Only the task you confirm goes into the new thread. Server operators with database access can read stored conversations. Anyone using a local demo profile can see that profile's questions.
+
+The coordinator draws on completed exchanges, explicit quotes and current thread summaries. A personal follow-up may also include the current brief, up to eight recent personal exchanges, and a snapshot of submitted questions still running. Unquoted discussion, drafts, file contents outside the conversation, tool logs and partial replies stay out. The interface shows up to 40 personal exchanges per project. Large projects use up to 80 selected exchanges and may use excerpts. Check the linked originals, especially when coverage is partial.
+
+### Model use
+
+Opening the coordinator, reading a saved brief and receiving progress updates make no paid requests. In live mode each new brief and personal question uses the lab's default model in a separate Codex session without tools. Experiments run in regular research threads. Each request counts against the lab budget and concurrency limit. The offline demo uses local matching and a cycle calculator. It can locate example results and demonstrate a handoff.
 
 ## Run a lab pilot
 
@@ -88,7 +107,7 @@ The [open-source app-server](https://learn.chatgpt.com/docs/app-server) is invok
 
 ## Bring a personal conversation into the lab
 
-1. Open **Import chat** in the sidebar or use **New research → Import an existing chat**. If the project list appears, choose **Use files or text**. For a safe first try, choose [Import-example.md](examples/Import-example.md).
+1. Open the destination project and select **Import chat** in the sidebar or use **New thread → Import an existing chat**. If the local Codex project list appears, choose **Use files or text**. For a safe first try, choose [Import-example.md](examples/Import-example.md).
 2. Choose one or more conversation files or paste labeled text. Use the local search box to find a conversation by title, filename or question if you selected several.
 3. Enter a new shared title. Check the turns you want to bring in. Expand any turn to inspect and edit its question and answer. Import starts with nothing selected.
 4. Select **Preview** and read the exact text. Go back to remove personal details, or cancel to discard the draft. Only **Share with lab** publishes the selected material as a new shared thread.
@@ -176,4 +195,4 @@ The research worker runs in a separate Linux sandbox with no external network ac
 
 Run `node --test` with Node.js 24. Tests use temporary local servers, SQLite and simulated authentication and model traffic. They cover multiple members, fork history, billing attribution, invitation removal, restart recovery and independent verification of every sample table. Use synthetic examples in contributions and keep lab data out of the repository.
 
-Roundtable 1.1 uses the [MIT + NO CLAUDE License](LICENSE) for its own work. See [license scope and earlier versions](README.md#license-and-credits). The [Google sign-in button](src/google-sign-in.png) comes from Google's official asset bundle and is subject to [Google's branding guidelines](https://developers.google.com/identity/branding-guidelines). See the [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md) for the interface adaptations and bundled code.
+Since version 1.1, Roundtable has used the [MIT + NO CLAUDE License](LICENSE) for its own work. See [license scope and earlier versions](README.md#license-and-credits). The [Google sign-in button](src/google-sign-in.png) comes from Google's official asset bundle and is subject to [Google's branding guidelines](https://developers.google.com/identity/branding-guidelines). See the [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md) for the interface adaptations and bundled code.

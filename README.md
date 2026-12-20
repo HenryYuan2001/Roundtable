@@ -2,9 +2,9 @@
 
 **A shared research workspace for teams using the OpenAI Codex CLI.**
 
-[Try the demo](#try-the-demo) · [Thread summaries](#catch-up-on-a-study) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MITNC-1.0](LICENSE)
+[Try the demo](#try-the-demo) · [Project coordinator](#join-a-project-in-progress) · [Thread summaries](#catch-up-on-a-study) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MITNC-1.0](LICENSE)
 
-A colleague asks Codex a question, runs an experiment, and shares a graph. You want to change one assumption. In Roundtable, you can open the original conversation, inspect the files, and ask the next question yourself. To explore a different idea, fork the study at the answer that inspired it.
+A colleague sends you a project with a dozen research conversations. Open its coordinator, ask where a result came from, and jump to the exact exchange. To test a different assumption, start a new thread from that answer and its saved files.
 
 Everyone in the lab has the same permissions. Each question shows who asked it. The discussion beside the study is for people. Only messages someone explicitly quotes in a submitted question enter the model conversation.
 
@@ -34,6 +34,18 @@ The interesting result is the exception. On 10 nodes, a shortcut spanning four e
 
 *The plot was prepared from the demo CSVs and uploaded to Files. The demo calculator handles cycles of 6 to 40 nodes. General questions, Python execution, and model tools require a live server.*
 
+## Join a project in progress
+
+Each project has its own coordinator. Open **Cycle networks** in the sidebar as Maya and select **Generate brief**. Leave that page open while Alex tries the 10-node case in **Shortest paths on a cycle**.
+
+![Maya asks what changed since the shared brief. The coordinator points to Alex's new 10-node result, highlighted in Project activity.](docs/coordinator.png)
+
+1. **Find the new result.** Watch **Project activity** update. Ask *What changed since the last brief?* Click a numbered reference to open the original question and answer.
+2. **Follow up.** Your coordinator conversation stays with your member profile. Colleagues see the shared brief and the research threads. Choose **Update brief** when the team needs a new overview.
+3. **Try another case.** Ask *Try a 14-node cycle.* Review the task and its starting point, then select **Start research**. The new thread appears in the same project under your name. Its progress feeds back into project activity.
+
+Reading a saved brief and following activity make no model calls. In a live lab, generating a brief, asking the coordinator and launching an experiment each use the lab's API budget. The [user guide](GUIDE.md#work-with-a-project-coordinator) explains source selection, member privacy and what gets shared.
+
 ## Catch up on a study
 
 Suppose you join after Maya and Alex have tried both cycles. Open **Summary** in their thread to see who asked each question, what changed, and which result is worth checking. Click a numbered reference to jump straight to that exchange.
@@ -60,6 +72,7 @@ flowchart TD
 | Component | Responsibility |
 | --- | --- |
 | [Browser](src/demo.js) | Shows who is present, streams answers, and keeps discussion separate from model requests. |
+| [Project coordinator](src/projects.js) | Tracks each project's threads and activity. [Selects evidence](src/coordinator-context.js) for shared briefs and personal follow-ups. A member reviews the task before starting a separate research thread. |
 | [Roundtable server](server.js) | Verifies invited members, coordinates one active question per study, and attributes [estimated spending](src/usage-ledger.js) to the person who submitted it. |
 | [Native Codex session](src/native-session.js) | Starts, resumes, or forks a Codex thread. Codex manages context, compaction, tool calls, and optional review by a second agent. |
 | [Project environment](src/research-environment.js) | Runs the native executor inside Bubblewrap. Python and shell commands can work on the current project copy without access to the lab API key or direct internet access. |
