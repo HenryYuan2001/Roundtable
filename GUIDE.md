@@ -17,12 +17,13 @@ In the **research** profile, native Codex manages the conversation, context, bra
 
 ## Work with a project coordinator
 
-Click a project name in the sidebar or open a colleague's **Copy project link** URL. Every invited member can see the shared research in every project. Project boundaries control which conversations the coordinator reads. The link grants no additional access.
+Open the project name in the sidebar or follow a colleague's **Copy project link** URL. Every invited member sees the same coordinator for that project. The link grants no additional access.
 
-1. Once a thread has a completed answer, choose **Generate brief**. Everyone can read the same saved overview. Select a numbered reference to open that exchange. A fork only contributes its new results, so a finding inherited by many branches appears once.
-2. **Project activity** shows up to 30 recent submissions, including running, completed, stopped and failed work. Filter by **My work** or a colleague's name. **Mine** in the sidebar finds threads you created or contributed research to. When results arrive, look for **New since brief**. Choose **Update brief** when ready. The last successful brief stays available during an update.
-3. In **Your questions**, try *Which assumption did Alex change?* and then *Where did we test it?* Use *Explain [2] in the brief* for a specific source. From a thread's **Summary**, choose **Ask the coordinator about this thread** to focus on it. Clear the focus with the × beside its title.
-4. For a new experiment, select **Delegate task** or use the action below a reply. Review the task text, title and **Starting point**. Choose **Fresh thread** or inherit the conversation and saved files through a particular exchange. **Start research** shares the reviewed task and launches it under your name. The original thread stays intact. Edit any references like “this assumption” into explicit instructions before sending.
+1. **Get oriented.** The page opens with a **Project overview** from saved notes and recent work, or the most recent **Shared brief**. Choose **Generate brief** for an introduction that connects the research threads. Ask *Catch me up. What did we learn, who suggested the next step, and what is still untested?* A project with only notes or discussion can also have a brief.
+2. **Check the evidence.** A numbered research reference opens the original question and answer. Select a link such as *discussion 12* to read a colleague's exact words and the coordinator's reply without losing your place. A fork contributes its new work, so a finding inherited by several branches appears once.
+3. **Join the conversation.** In **Shared conversation**, ask *Which assumption did Alex change?* Another member can follow up with *Where did we test it?* Use *Explain [2] in the brief* for a specific source. To focus on one thread, open its **Summary** and choose **Ask the coordinator about this thread**. Clear the focus with the × beside its title.
+4. **See what changed.** **Project activity** shows up to 30 recent submissions, including running, completed, stopped and failed work. Filter by **My work** or a colleague's name. Choose **Update brief** after new results, discussion or changes to notes. The last successful brief stays available during an update.
+5. **Start an experiment.** Select **Delegate task** or **Delegate from here**. Review the task, title and **Starting point**. Choose **Fresh thread** or inherit the conversation and saved files through a particular exchange. Replace ambiguous references like “this assumption” with explicit instructions. **Start research** launches the reviewed task in a separate shared thread under your name.
 
 ### Project memory
 
@@ -34,19 +35,21 @@ The team writes these notes. Automatic indexing leaves them untouched. Copy or d
 
 ### Privacy and context
 
-The server stores coordinator questions by project and member. Other signed-in members do not see your questions in their own coordinator, the shared brief, activity or exports. Only the task you confirm goes into the new thread. Server operators with database access can read stored conversations. Anyone using a local demo profile can see that profile's questions.
+**Everyone in the lab can read new coordinator questions and answers.** The server attaches your signed-in identity to each message. Members with identical names have distinct speaker tags within a project. One coordinator turn runs at a time per project. You can keep drafting while another member gets an answer. Use **Load earlier messages** to go beyond the latest 40 entries.
 
-The coordinator draws on shared notes, completed exchanges, explicit quotes and current thread summaries. A personal follow-up can include the current brief, up to eight recent personal exchanges and a snapshot of submitted questions still running. Unquoted discussion, drafts, file contents outside the conversation, tool logs and partial replies stay out. The interface shows up to 40 personal exchanges per project.
+If you used Roundtable before 1.4, **My private archive** shows your earlier personal coordinator exchanges in a separate read-only view. They stay out of shared discussion, briefs, search and recovery. Refresh old tabs after upgrading. Operators with database access can read stored conversations. Demo identities are switchable, so use synthetic material there.
 
-The server searches the current project by terms, member, numbers, filenames and previous references. Try a distinctive number, quote or thread name. A focused question uses up to six exchanges. Broad or recent-update questions can use up to twelve. A new brief can sample up to 48 exchanges across threads. If coverage is partial, follow the links to check details. Text search can miss synonyms, and a missing match does not establish that an experiment never happened.
+Each project has its own conversation and search scope. The coordinator can see saved team notes, completed shared discussions, research exchanges, explicit quotes, shared imports, current thread summaries and a snapshot of work in progress. Unquoted lab discussion, drafts, other projects, standalone file contents, tool logs and partial replies stay out. Imported text identifies the person who shared it. Its original author may be someone else.
 
-When the saved brief cites 1–12 distinct exchanges, the notes are unchanged and up to 16 new results have arrived, **Update brief** can use the previous brief, its cited evidence and all the additions. Larger updates and changes to the shared notes trigger a broader selection. The last successful brief remains readable if a refresh fails.
+In live mode, questions and briefs use the same isolated, read-only Codex thread while it is active. Codex manages context and automatic compaction. Roundtable also provides recent and relevant earlier discussions, team notes and selected research evidence. The coordinator can search the project's index and inspect the source text. A large project may only fit in excerpts. Check numbered sources for details and try a distinctive name, phrase or experiment number if an answer misses something.
+
+After a restart or an hour of inactivity, the next request starts a fresh isolated thread. Roundtable restores recent completed shared questions and answers in order with their speakers. Older discussion and research remain searchable. Native in-memory state and previous compaction artifacts are lost when the worker exits.
 
 ### Model use
 
-Opening the coordinator, updating the local index, editing notes, reading a saved brief and receiving progress updates make no paid requests. In live mode each new brief and personal question uses the lab's default model in a separate read-only Codex session. For partial evidence, native Codex can make up to three `read_exchange` requests for pages of the selected sources. Each page contains up to 3,000 UTF-16 units. Follow-up model calls can consume additional tokens. The [benchmark](docs/benchmark.md) separates these costs from the initial prompt.
+Opening the coordinator, indexing results, editing notes, reading a saved brief and receiving progress updates make no paid requests. Each new brief or question uses the lab default model and effort. A tool lookup may require further model calls. Usage estimates depend on the counters Codex reports. Confirm actual charges with the API provider.
 
-Experiments run in regular research threads. Model requests count against the lab budget and concurrency limit. The offline demo uses local matching and a cycle calculator. It can locate example results and demonstrate a handoff.
+Research runs in separate threads after a member reviews the task. All model requests count against the lab budget and concurrency limit. The offline demo uses local matching and a cycle calculator to show the workflow.
 
 ## Run a lab pilot
 

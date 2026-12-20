@@ -446,7 +446,7 @@ class Workspace {
     const {kind,id,project,room,point,body='',title=''}=cmd
     const fields={
       memory:['project','revision','overview','decisions','questions'],
-      project:['body'], brief:['project'], coordinate:['project','body','room'],
+      project:['body'], brief:['project'], projectAsk:['project','body','room'],
       delegate:['project','body','title','room','point']
     }[kind]
     if(Object.keys(cmd).some(k=>k!=='id'&&k!=='kind'&&!fields.includes(k)))refuse('Unexpected project field.')
@@ -458,7 +458,7 @@ class Workspace {
     if(delegate&&((room===undefined)!==(point===undefined)||point!==undefined&&typeof point!=='string')){
       refuse('Select a source thread and a completed exchange together.')
     }
-    // Do not duplicate private questions in receipts. A retry has exactly
+    // Do not duplicate questions in receipts. A retry has exactly
     // the same effect even after another researcher has updated the project.
     const request=kind+':'+createHash('sha256').update(JSON.stringify(fields.map(k=>cmd[k]))).digest('hex')
     if(this.checkReceipt(actor,id,request))return {id,replay:true}
@@ -477,11 +477,12 @@ class Workspace {
     }
     const group=this.projects.requireProject(project,room)
     const cached=brief&&this.projects.latestBrief(project)
-    if(cached&&cached.completed===this.projects.count(project)&&cached.revision===this.projects.notes(project).revision){
+    if(cached&&cached.completed===this.projects.count(project)&&cached.revision===this.projects.notes(project).revision&&
+       cached.discussions===this.projects.discussions(project)){
       receipt()
       return {id,replay:true}
     }
-    const key=delegate?id:channel(project,actor,brief)
+    const key=delegate?id:channel(project)
     this.checkRun(key)
     const choice=selection(this.provider,cmd,false)
     const question=body.trim()
@@ -501,14 +502,19 @@ class Workspace {
         if(choice.reasoningEffort)this.run('INSERT INTO model_choices VALUES(?,?,?)',id,choice.model,choice.reasoningEffort)
       })
     }else{
-      if(this.provider.reply!==demo.reply&&typeof this.provider.coordinate!=='function')refuse('Coordinator unavailable for this model provider.',503)
-      if(!this.projects.count(project))refuse('Complete a research exchange in this project first.')
+      if(this.provider.reply!==demo.reply&&typeof this.provider.projectTurn!=='function'&&typeof this.provider.coordinate!=='function')
+        refuse('Coordinator unavailable for this model provider.',503)
+      if(brief&&!this.projects.count(project)&&!this.projects.discussions(project)){
+        const {overview,decisions,questions}=this.projects.notes(project)
+        if(!(overview||decisions||questions))refuse('Add project notes, discussion or a research result first.')
+      }
       coordinator=this.projects.context(group,actor,question,room)
       const {sources,completed,partial,task}=coordinator
       this.transaction(()=>{
         receipt()
         this.run("INSERT INTO messages VALUES(?,?,?,?,?,'[]',?,'running',NULL)",id,project,actor,kind,question,Date.now())
         this.run('INSERT INTO coordinator_records VALUES(?,?,?,?,?)',id,completed,JSON.stringify(sources),Number(partial),task??null)
+        this.run('INSERT INTO coordinator_snapshots VALUES(?,?)',id,coordinator.discussions)
         if(brief)this.run('INSERT INTO brief_revisions VALUES(?,?)',id,coordinator.revision)
       })
       thread={id:key}
@@ -524,7 +530,10 @@ class Workspace {
     const {id,kind,room,body='',refs=[],point}=cmd
     if(typeof id!=='string'||!/^[a-zA-Z0-9-]{12,80}$/.test(id))refuse('Invalid request ID.')
     if(kind==='import')return this.importThread(actor,cmd)
-    if(['project','brief','coordinate','delegate','memory'].includes(kind))return this.projectCommand(actor,cmd)
+    // An older browser promised privacy for this action. Never reinterpret
+    // an old tab or retried pre-upgrade request as a public message.
+    if(kind==='coordinate')refuse('This tab uses the retired private coordinator. Reload to open the shared project conversation.',409)
+    if(['project','brief','projectAsk','delegate','memory'].includes(kind))return this.projectCommand(actor,cmd)
     if(Object.keys(cmd).some(k=>!(kind==='create'&&k==='project')&&!['id','kind','room','body','refs','point','model','reasoningEffort'].includes(k)))refuse('Unexpected field.')
     const summary=kind==='summary'
     if(summary&&Object.keys(cmd).some(k=>!['id','kind','room'].includes(k)))refuse('Summaries use the shared conversation only.')
@@ -650,7 +659,7 @@ class Workspace {
       }
       if(changed&&!run.timer)run.timer=setTimeout(()=>{
         run.timer=null
-        if(active()&&!signal.aborted)this.changed(room)
+        if(active()&&!signal.aborted)this.changed(run.coordinator?undefined:room)
       },125).unref()
     }
     const onUsage=update=>{
@@ -677,13 +686,34 @@ class Workspace {
     }
     try{
       if(run.coordinator){
-        const {prompt,demoReply,readExchange}=run.coordinator
-        const reply=this.provider.reply===demo.reply?demoReply:
-          (await this.provider.coordinate({prompt,onUsage,signal,readExchange}))?.reply
+        const {prompt,demoReply,project,readExchange,searchProject,sources}=run.coordinator
+        const saved=this.projects.native(project)
+        const input={prompt,onUsage,onProgress,signal,readExchange,searchProject}
+        const native=this.provider.reply!==demo.reply&&typeof this.provider.projectTurn==='function'
+        const result=this.provider.reply===demo.reply?{reply:demoReply}:
+          native ? await this.provider.projectTurn({...input,...saved,threadId:room,
+            recoveryHistory:()=>this.projects.recovery(project)}) : await this.provider.coordinate(input)
         if(!active())return
         signal.throwIfAborted()
+        const reply=result?.reply
         if(typeof reply!=='string'||!reply.trim()||reply.length>32000)throw new Error('Invalid coordinator reply')
-        this.run("UPDATE messages SET status='done',reply=? WHERE id=?",reply.trim(),id)
+        this.transaction(()=>{
+          if(native){
+            const {sessionId,nativeBase,recovered}=result
+            if(saved.sessionId&&((saved.sessionId!==sessionId)!==(recovered===true)))
+              throw new Error('Unexpected coordinator session change')
+            const base=checkpoint(nativeBase,sessionId,recovered?null:saved.nativeBase)
+            if(base.family!==createHash('sha256').update(room).digest('hex')||
+               base.turnId===saved.nativeBase?.turnId)throw new Error('Invalid project checkpoint')
+            this.run(`INSERT INTO coordinator_sessions VALUES(?,?,?)
+              ON CONFLICT(project) DO UPDATE SET session=excluded.session,base=excluded.base`,
+              project,sessionId,JSON.stringify(base))
+          }
+          // A native search can append evidence. Freeze the source map with
+          // its answer, even if other research finishes during the turn.
+          this.run('UPDATE coordinator_records SET sources=? WHERE message=?',JSON.stringify(sources),id)
+          this.run("UPDATE messages SET status='done',reply=? WHERE id=?",reply.trim(),id)
+        })
         return
       }
       const rows=this.transcript(room)
@@ -735,6 +765,9 @@ class Workspace {
       })
     }catch{
       if(active()){
+        // A successful native turn may still fail validation or commit.
+        // Never reuse context that advanced beyond the public transcript.
+        if(run.coordinator)this.provider.discardProject?.(room)
         this.run('UPDATE messages SET status=? WHERE id=?',signal.aborted?'stopped':'failed',id)
         if(this.provider.requiresBudget)this.pause(true)
       }

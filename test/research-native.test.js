@@ -45,7 +45,8 @@ PY`)
    if(answer.name==='spawn_agent')reviewing=true
  }
  if (answer.check) answer.check(JSON.stringify(request.input),request.tools)
- const usage={input_tokens:100+i,input_tokens_details:{cached_tokens:0},output_tokens:10+i,output_tokens_details:{reasoning_tokens:0},total_tokens:110+2*i}
+ const inputTokens=answer.inputTokens??100+i
+ const usage={input_tokens:inputTokens,input_tokens_details:{cached_tokens:0},output_tokens:10+i,output_tokens_details:{reasoning_tokens:0},total_tokens:inputTokens+10+i}
 
  const response={id:'resp_local_'+i,object:'response',created_at:Math.floor(Date.now()/1000),model:request.model,status:'in_progress',output:[]}
  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'close'})
@@ -53,7 +54,10 @@ PY`)
  const emit=(type,data)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,sequence_number:n++,...data})+'\n\n')
  emit('response.created',{response})
  let item
- if(answer.name){
+ if(answer.compact){
+  item={id:'cmp_'+i,type:'compaction',encrypted_content:'mock-compaction-item'}
+  emit('response.output_item.added',{output_index:0,item})
+ }else if(answer.name){
   const base={type:'function_call',id:'fc_'+i,call_id:'call_'+i,namespace:answer.namespace||'collaboration',name:answer.name,status:'in_progress',arguments:''}
   const args=JSON.stringify(answer.args)
   emit('response.output_item.added',{output_index:0,item:base})
@@ -90,7 +94,7 @@ const server=http.createServer(async(req,res)=>{
     res.end(JSON.stringify({output:'Mock literature result'})); return
   }
   if(req.url==='/v1/models'){res.setHeader('content-type','application/json');res.end('{"data":[],"models":[]}');return}
-  if(req.url!=='/v1/responses'||req.method!=='POST'||req.headers.authorization!=='Bearer '+fake||seq>=24){
+  if(req.url!=='/v1/responses'||req.method!=='POST'||req.headers.authorization!=='Bearer '+fake||seq>=36){
    res.writeHead(403);res.end('disabled');return
   }
   const enc=req.headers['content-encoding']
@@ -121,13 +125,14 @@ t.mock.method(cp,'spawn',(bin,args,opts)=>{
   }
   return spawn(bin,args,opts)
 })
-const provider=createLiveProvider({
+const settings={
   TEAM_CODEX_MODEL:'gpt-6.3-astra',TEAM_CODEX_REASONING_EFFORT:'high',
   TEAM_CODEX_INPUT_USD_PER_MILLION:'1',TEAM_CODEX_CACHED_USD_PER_MILLION:'0.5',
   TEAM_CODEX_OUTPUT_USD_PER_MILLION:'1',TEAM_CODEX_LIMIT_USD:'1',
   TEAM_CODEX_SESSION_MODE:'research',TEAM_CODEX_WEB_SEARCH:'live',TEAM_CODEX_SEARCH_USD_PER_CALL:'0.01',
   TEAM_CODEX_ROOT:path.join(root,'codex'),TEAM_CODEX_API_KEY:fake,TEAM_CODEX_BINARY:binary
-})
+}
+const provider=createLiveProvider(settings)
 t.after(()=>provider.close())
 fs.writeFileSync(path.join(root,'secret.txt'),'do not share')
 const files=new ProjectFiles(path.join(root,'store'))
@@ -241,9 +246,82 @@ assert.equal(seq,callsBefore+5)
 assert.deepEqual(readUsage.at(-1),{inputTokens:5*(103+callsBefore),cachedInputTokens:0,outputTokens:5*(13+callsBefore)})
 assert.equal(scratch.length,workers)
 assert.equal(searches,1)
+// A second member sees the first member's exact native turn. Only the two
+// scoped lookups exist, including on the automatic compaction request.
+const live=createLiveProvider(settings)
+t.after(()=>live.close())
+const updates=[],costs=[]
+const shared={threadId:'coordinator:project-one',onUsage:u=>costs.push(u),
+  onProgress:p=>updates.push(p.progress),readExchange:()=>({part:'shared-page'}),
+  searchProject:({query})=>({research:[{index:1,question:query,reply:'shared-hit'}]})}
+function scoped(txt,tools) {
+  const extra=JSON.parse(txt).filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)
+  assert.deepEqual(tools??[],[])
+  assert.deepEqual(extra.map(ns=>[ns.name,ns.tools.map(t=>t.name).sort()]),
+    [['functions',['read_exchange','search_project']]])
+  assert.doesNotMatch(txt,/private-follow-up|source-page-|analysis-completed|result\.txt/)
+}
+async function project(p,checkpoint,prompt,options) {
+  try{return await p.projectTurn({...shared,...checkpoint,prompt,...options})}
+  finally{if(failure)throw failure}
+}
+queue.push({text:'First shared reply.',check:scoped})
+const amy=await project(live,null,'Amy, Member 1, first-shared-question',{
+  readExchange:()=>({part:'stale-page'}),searchProject:()=>({research:[]})
+})
+assert.equal(amy.recovered,false)
+const prior=seq
+queue.push({name:'search_project',namespace:'functions',args:{query:'target'},check:(txt,tools)=>{
+  scoped(txt,tools)
+  assert.match(txt,/Amy, Member 1, first-shared-question/)
+  assert.match(txt,/First shared reply/)
+  assert.match(txt,/Ben, Member 2/)
+}}, {...read,args:{index:1},check:txt=>assert.match(txt,/shared-hit/)},
+// Reporting an oversized context triggers Codex's default compaction
+// threshold before the next turn. No threshold override or manual compact.
+{text:'Second shared reply [1].',inputTokens:5000000,check:txt=>assert.match(txt,/shared-page/)})
+const ben=await project(live,amy,'Ben, Member 2, second-shared-question')
+assert.equal(ben.sessionId,amy.sessionId)
+assert.equal(ben.recovered,false)
+assert.deepEqual(costs.at(-1),{inputTokens:5000203+prior*2,cachedInputTokens:0,outputTokens:36+prior*3})
+assert.equal(ben.nativeBase.inputTokens,amy.nativeBase.inputTokens+costs.at(-1).inputTokens)
+queue.push({compact:true,check:(txt,tools)=>{
+  scoped(txt,tools)
+  assert.equal(JSON.parse(txt).at(-1).type,'compaction_trigger')
+}}, {text:'Newcomer brief.',check:(txt,tools)=>{
+  scoped(txt,tools)
+  assert.match(txt,/mock-compaction-item/)
+  assert.match(txt,/brief-for-newcomer/)
+}})
+const brief=await project(live,ben,'brief-for-newcomer')
+assert.equal(brief.sessionId,amy.sessionId)
+assert.ok(updates.includes('Compacting the shared Coordinator conversation'))
+// The native service reports thread totals. Charge the observed delta,
+// never the previous turn's usage or an estimate of hidden service calls.
+assert.equal(costs.at(-1).inputTokens,brief.nativeBase.inputTokens-ben.nativeBase.inputTokens)
+live.close()
+queue.push({text:'Recovered.',check:(txt,tools)=>{
+  scoped(txt,tools)
+  assert.match(txt,/Amy.*Member 1.*first-shared-question/)
+  assert.match(txt,/First shared reply/)
+  assert.match(txt,/Ben.*Member 2.*second-shared-question/)
+  assert.match(txt,/Second shared reply/)
+  assert.doesNotMatch(txt,/shared-hit|shared-page|mock-compaction-item|brief-for-newcomer/)
+}})
+const restored=await project(provider,brief,'After restart',{recoveryHistory:()=>[
+  {number:1,author:'Amy',speaker:'Member 1',question:'first-shared-question',reply:amy.reply},
+  {number:2,author:'Ben',speaker:'Member 2',question:'second-shared-question',reply:ben.reply}
+]})
+assert.equal(restored.recovered,true)
+assert.notEqual(restored.sessionId,brief.sessionId)
+assert.deepEqual(costs.at(-1),{inputTokens:100+seq,cachedInputTokens:0,outputTokens:10+seq})
+assert.equal(restored.nativeBase.inputTokens,costs.at(-1).inputTokens)
+assert.equal(scratch.length,workers)
+assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
-queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange/)
+queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange|search_project|shared-question|After restart/)
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
+provider.discardProject(shared.threadId)
 assert.equal(b.sessionId,a.sessionId)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')
 assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')

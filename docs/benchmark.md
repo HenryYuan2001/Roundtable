@@ -1,4 +1,6 @@
-# Coordinator memory benchmark
+# Coordinator memory benchmark for 1.2 and 1.3
+
+These historical counts cover the earlier personal coordinator. The shared coordinator introduced in 1.4 uses a continuing Codex thread, attributed project discussions and additional tools. Its token usage varies with the conversation.
 
 This offline benchmark compares the text Roundtable sends to Codex for a project with **40 research threads and 4,000 completed exchanges**. It also checks the handoff from a short excerpt back to its original exchange.
 
@@ -17,7 +19,7 @@ The older 1.2 prompts were all 89,976 characters long. Counting the actual token
 
 ## Reproduce
 
-Use a Git checkout with the [1.2 commit](https://github.com/HenryYuan2001/Roundtable/commit/91303b94e47d4e3ae0a1283cbfcc08d620291973) in its history, Node.js 24, and Python 3.12. The benchmark checks the SHA-256 digest of the old context builder before loading it. A source ZIP omits Git history.
+Use a Git checkout with the [1.2 commit](https://github.com/HenryYuan2001/Roundtable/commit/91303b94e47d4e3ae0a1283cbfcc08d620291973) and [1.3 commit](https://github.com/HenryYuan2001/Roundtable/commit/01306a9671c759831ec11ad26da9613fb9a3db35) in its history, Node.js 24, and Python 3.12. The benchmark checks the SHA-256 digest of the 1.2 context builder and loads 1.3 from Git into a temporary directory. A source ZIP omits Git history.
 
 In an activated Python virtual environment, run the following from the repository root.
 

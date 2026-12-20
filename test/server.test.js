@@ -337,7 +337,7 @@ test('a named demo member can join, post and return after a restart', async t =>
   assert.equal((await next.act(restored, post)).replay, true)
 })
 
-test('project presence, shared briefs and personal coordinator answers stay correctly scoped over HTTP',async t=>{
+test('project presence, shared briefs and attributed coordinator discussion work over HTTP',async t=>{
   const api=await fixture(t)()
   const maya=await api.join('maya'),alex=await api.join('alex')
   const view=randomUUID()
@@ -346,7 +346,8 @@ test('project presence, shared briefs and personal coordinator answers stay corr
   assert.deepEqual(initial.watching['project:cycle'],['maya'])
   assert.equal(initial.watching.odd,undefined)
   assert.equal(initial.coordinator.project,'cycle')
-  const cmd={id:randomUUID(),kind:'coordinate',project:'cycle',body:'Where was 15 discussed?'}
+  const cmd={id:randomUUID(),kind:'projectAsk',project:'cycle',body:'Where was 15 discussed?'}
+  await api.request('actions',{body:{...cmd,kind:'coordinate'},token:maya,status:409})
   await api.request('actions',{body:cmd,status:401})
   await api.request('actions',{body:cmd,token:maya,from:'https://other.example',status:403})
   await api.act(maya,cmd)
@@ -355,8 +356,22 @@ test('project presence, shared briefs and personal coordinator answers stay corr
   assert.equal(after.coordinator.chat.length,1)
   assert.equal(after.coordinator.chat[0].sources[0].room,'odd')
   const shared=await api.state(alex)
-  assert.equal(shared.coordinator.chat.length,0)
-  assert.ok(!JSON.stringify(shared).includes(cmd.body))
+  assert.equal(shared.coordinator.chat.length,1)
+  assert.equal(shared.coordinator.chat[0].question,cmd.body)
+  assert.equal(shared.coordinator.chat[0].actor,'maya')
+  assert.deepEqual(shared.coordinator.chat,after.coordinator.chat)
+  await api.request('project-history?project=cycle',{status:401})
+  const history=await api.request('project-history?project=cycle',{token:alex})
+  assert.deepEqual(history.entries,after.coordinator.chat)
+  assert.equal(history.hasEarlier,false)
+  await api.request('project-discussion?project=cycle&number=1',{status:401})
+  const original=await api.request('project-discussion?project=cycle&number=1',{token:alex})
+  assert.deepEqual(original,after.coordinator.chat[0])
+  assert.equal(after.coordinator.brief.throughDiscussion,1)
+  await api.request('project-discussion?project=cycle&number=2',{token:alex,status:404})
+  await api.request('project-discussion?project=odd&number=1',{token:alex,status:404})
+  await api.request('project-discussion?project=cycle&number=0',{token:alex,status:400})
+  await api.request('project-history?project=cycle&archive=1&before='+cmd.id,{token:alex,status:404})
   assert.equal(after.coordinator.brief.status,'done')
   assert.deepEqual(after.coordinator.brief,shared.coordinator.brief)
   const moved=await api.request('state?room=odd&view='+view,{token:maya})

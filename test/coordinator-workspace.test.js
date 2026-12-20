@@ -1,7 +1,7 @@
 'use strict'
 const test=require('node:test')
 const assert=require('node:assert/strict')
-const {randomUUID}=require('node:crypto')
+const {randomUUID,createHash}=require('node:crypto')
 const {mkdtempSync,rmSync}=require('node:fs')
 const {tmpdir}=require('node:os')
 const {join}=require('node:path')
@@ -11,7 +11,7 @@ const {review}=require('../deploy/usage')
 
 const cmd=(kind,options)=>({id:randomUUID(),kind,...options})
 const ask=(room,body)=>cmd('ask',{room,body})
-const question=(project,body)=>cmd('coordinate',{project,body})
+const question=(project,body)=>cmd('projectAsk',{project,body})
 const room=(ws,id)=>ws.state('maya',id).rooms.find(r=>r.id===id)
 const current=(ws,actor='maya',thread='cycle')=>ws.state(actor,thread).coordinator
 const usage={inputTokens:1000,cachedInputTokens:0,outputTokens:100}
@@ -48,7 +48,100 @@ async function seed(ws,work){
   return first
 }
 
-test('each member asks independently, with personal follow-ups and one shared project brief',async t=>{
+function success(args,id,recovered=false){
+  const old=recovered?null:args.nativeBase
+  args.onUsage(usage)
+  return {sessionId:recovered?'recovered-'+id:args.sessionId||'session-'+id,recovered,reply:'Shared answer '+id,
+    nativeBase:{family:createHash('sha256').update(args.threadId).digest('hex'),turnId:'turn-'+id,
+      inputTokens:(old?.inputTokens||0)+1000,cachedInputTokens:0,outputTokens:(old?.outputTokens||0)+100}}
+}
+
+test('a native project session follows the project across speakers, briefs and cold starts',async t=>{
+  const requests=[]
+  const {ws,open}=fixture(t,{projectTurn:async args=>{
+    requests.push(args)
+    args.onProgress({progress:'Checking sources'})
+    return success(args,requests.length,requests.length===5)
+  }})
+  const other=ws.command('maya',cmd('project',{body:'Second project'})).id
+  ws.command('maya',question('cycle','Orchid idea'))
+  ws.command('maya',question(other,'Bluebell idea'))
+  assert.equal(current(ws,'alex').chat[0].progress,'Checking sources')
+  await tick()
+  ws.command('alex',question('cycle','Which idea did Maya propose?'))
+  await tick()
+  ws.command('jordan',cmd('brief',{project:'cycle'}))
+  await tick()
+  assert.deepEqual(requests.map(r=>r.sessionId),[null,null,'session-1','session-1'])
+  assert.equal(requests[3].nativeBase.inputTokens,2000)
+  assert.equal(current(ws).brief.coveredDiscussions,2)
+  assert.equal(current(ws).brief.stale,false)
+  assert.doesNotMatch(JSON.stringify(ws.state('maya','cycle')),/session-1|turn-3|Bluebell/)
+  assert.doesNotMatch(requests[3].prompt,/Bluebell/)
+  const next=open()
+  next.command('alex',question('cycle','Go back to our first idea.'))
+  const r=requests[4]
+  assert.equal(r.nativeBase.inputTokens,3000)
+  assert.equal(r.sessionId,'session-1')
+  assert.equal(r.searchProject({query:'Orchid'}).discussion[0].author,'Maya Chen')
+  assert.deepEqual(r.recoveryHistory().map(e=>[e.author,e.number,e.question]),[
+    ['Maya Chen',1,'Orchid idea'],['Alex Rivera',2,'Which idea did Maya propose?']])
+  await tick()
+  assert.equal(current(next).brief.stale,true)
+  assert.equal(current(next).newDiscussions,1)
+  next.command('maya',question('cycle','Tell me more.'))
+  await tick()
+  assert.equal(requests[5].sessionId,'recovered-5')
+  assert.equal(requests[5].nativeBase.inputTokens,1000)
+  assert.equal(current(next,'jordan').chat.at(-1).attemptUsd,0.0012)
+  assert.equal(current(next,'jordan',other).chat[0].reply,'Shared answer 2')
+})
+
+test('a failed native checkpoint never enters project memory and evicts the worker',async t=>{
+  const discarded=[]
+  const {ws}=fixture(t,{discardProject:key=>discarded.push(key),projectTurn:async args=>{
+    const reply=success(args,1)
+    reply.nativeBase.family='0'.repeat(64)
+    return reply
+  }})
+  ws.command('maya',question('cycle','Unconfirmed proposal'))
+  await tick()
+  assert.deepEqual(discarded,['coordinator:cycle'])
+  assert.equal(current(ws).chat[0].status,'failed')
+  assert.equal(current(ws).chat[0].reply,'')
+  assert.equal(ws.projects.native('cycle').sessionId,null)
+  assert.deepEqual(ws.projects.recovery('cycle'),[])
+})
+
+test('old private discussions remain available only in their owner’s archive',async t=>{
+  const {ws,open,calls}=fixture(t)
+  for(const actor of ['maya','alex']){
+    ws.run("INSERT INTO messages VALUES(?,?,?,'coordinate',?,'[]',1,'done',?)",
+      'old-'+actor,'cycle',actor,'Private question '+actor,'Confidential answer '+actor)
+    ws.run("INSERT INTO coordinator_records VALUES(?,0,'[]',0,NULL)",'old-'+actor)
+  }
+  const next=open()
+  assert.equal(current(next).archiveCount,1)
+  assert.equal(current(next,'jordan').archiveCount,0)
+  assert.equal(next.projects.page('alex','cycle',null,true).entries[0].reply,'Confidential answer alex')
+  assert.throws(()=>next.projects.page('maya','cycle','old-alex',true),{status:404})
+  assert.throws(()=>next.projects.page('maya','cycle','old-maya'),{status:404})
+  assert.throws(()=>next.command('maya',cmd('coordinate',{project:'cycle',body:'Old tab'})),{status:409})
+  for(const actor of ['maya','alex','jordan'])
+    assert.doesNotMatch(JSON.stringify(next.state(actor,'cycle')),/Private question|Confidential answer/)
+  next.command('maya',question('cycle','Catch me up'))
+  assert.doesNotMatch(calls[0].prompt,/Private question|Confidential answer/)
+  assert.deepEqual(calls[0].searchProject({query:'Confidential'}).discussion,[])
+  calls[0].resolve({reply:'Team discussion'})
+  await tick()
+  next.command('alex',cmd('brief',{project:'cycle'}))
+  assert.doesNotMatch(calls[1].prompt,/Private question|Confidential answer/)
+  assert.deepEqual(next.projects.recovery('cycle').map(x=>x.question),['Catch me up'])
+  calls[1].resolve({reply:'Shared overview'})
+  await tick()
+})
+
+test('one shared project conversation keeps speakers, costs and newcomer briefs across restart',async t=>{
   const {ws,open,calls,work}=fixture(t)
   const first=await seed(ws,work)
   const other=ws.command('alex',cmd('project',{body:'Unrelated'})).id
@@ -58,51 +151,61 @@ test('each member asks independently, with personal follow-ups and one shared pr
   ws.command('maya',cmd('post',{room:'cycle',body:'Not quoted'}))
   ws.uploadFile('maya','cycle','private.csv',Buffer.from('Unrelated upload'))
   const before=room(ws,'cycle')
-  const mine=question('cycle','Personal question M')
+  const mine=question('cycle','Test a different assumption?')
   ws.command('maya',mine)
-  ws.command('alex',question('cycle','Personal question A'))
-  const brief=cmd('brief',{project:'cycle'})
-  ws.command('jordan',brief)
-  assert.equal(current(ws).running,3)
-  assert.equal(current(ws).chat.length,1)
-  assert.equal(current(ws,'jordan').chat.length,0)
-  assert.equal(current(ws,'alex').brief.status,'running')
+  assert.equal(current(ws).running,1)
+  assert.equal(current(ws,'jordan').chat[0].question,mine.body)
+  assert.equal(current(ws,'alex').chat[0].actor,'maya')
   assert.equal(ws.command('maya',mine).replay,true)
+  const nextQuestion=question('cycle','What did Maya suggest?')
   assert.throws(()=>ws.command('alex',cmd('brief',{project:'cycle'})),{status:409})
-  assert.throws(()=>ws.command('alex',question('cycle','Again')),{status:409})
+  assert.throws(()=>ws.command('alex',nextQuestion),{status:409})
   assert.throws(()=>ws.stop('jordan',mine.id),{status:403})
-  assert.equal(calls.length,3)
+  assert.equal(calls.length,1)
+  assert.equal(parsed(calls[0]).project.member,'Maya Chen')
+  calls[0].onUsage(usage)
+  calls[0].onUsage(usage)
+  calls[0].resolve({reply:'Try a new hypothesis [1]'})
+  await tick()
+  ws.command('alex',nextQuestion)
+  assert.match(calls[1].prompt,/different assumption/)
+  assert.match(calls[1].prompt,/Try a new hypothesis/)
+  assert.equal(parsed(calls[1]).project.member,'Alex Rivera')
+  assert.notEqual(parsed(calls[1]).project.speaker,parsed(calls[0]).project.speaker)
+  calls[1].onUsage(usage)
+  calls[1].resolve({reply:'Maya proposed a change [1]'})
+  await tick()
+  ws.command('jordan',cmd('brief',{project:'cycle'}))
+  assert.equal(current(ws,'alex').brief.status,'running')
   for(const call of calls){
     assert.doesNotMatch(call.prompt,/Other material|Outside evidence|Not quoted|Unrelated upload|private\.csv/)
     assert.match(call.prompt,/Original assumptions/)
     assert.ok(!call.prompt.includes(first.id))
-    call.onUsage(usage)
-    call.onUsage(usage)
   }
-  assert.doesNotMatch(calls[2].prompt,/Personal question/)
-  calls[1].resolve({reply:'Only for Alex [1]'})
+  assert.match(calls[2].prompt,/different assumption/)
+  assert.match(calls[2].prompt,/Alex Rivera/)
+  calls[2].onUsage(usage)
   calls[2].resolve({reply:'Shared finding [1]'})
-  calls[0].resolve({reply:'Only for Maya [1]'})
   await tick()
-  const fromAlex=ws.state('alex','cycle')
-  assert.doesNotMatch(JSON.stringify(fromAlex),/Personal question M|Only for Maya/)
+  assert.deepEqual(current(ws,'alex').chat,current(ws).chat)
   assert.match(current(ws).brief.reply,/Shared finding/)
   assert.equal(current(ws).chat[0].sources[0].point,first.id)
-  assert.deepEqual(current(ws).chat[0].attemptUsd,0.0012)
+  assert.equal(current(ws).chat[0].attemptUsd,0.0012)
   assert.deepEqual(room(ws,'cycle').costs,{member:0.0012,group:0.0036,turn:0,thread:0})
   for(const k of ['turns','posts','busy','activity','revisionFiles','updated'])assert.deepEqual(room(ws,'cycle')[k],before[k])
   assert.equal(ws.command('alex',cmd('brief',{project:'cycle'})).replay,true)
   const next=open()
-  assert.equal(current(next,'alex').chat[0].reply,'Only for Alex [1]')
+  assert.equal(current(next,'alex').chat[0].reply,'Try a new hypothesis [1]')
   assert.equal(current(next,'alex',other).chat.length,0)
   assert.equal(current(next,'maya',other).brief,null)
   next.command('alex',question('cycle','Explain point 1'))
-  assert.match(calls[3].prompt,/Only for Alex/)
-  assert.doesNotMatch(calls[3].prompt,/Only for Maya/)
+  assert.match(calls[3].prompt,/Maya proposed a change/)
   calls[3].onUsage(usage)
   calls[3].resolve({reply:'More details [1]'})
   await tick()
-  assert.equal(current(next,'alex').chat.length,2)
+  assert.equal(current(next,'jordan').chat.length,3)
+  assert.equal(current(next).brief.stale,true)
+  assert.equal(current(next).newDiscussions,1)
   assert.equal(room(next,'cycle').costs.group,0.0048)
 })
 
@@ -145,7 +248,7 @@ test('concurrent updates in two threads stay visible while a brief runs and no r
   assert.equal(current(ws).activity.some(e=>e.sinceBrief),false)
 })
 
-test('personal status answers can track work in flight and follow a citation from a stale brief',async t=>{
+test('shared status answers track work in flight and follow a citation from a stale brief',async t=>{
   const {ws,work,calls}=fixture(t)
   const first=await seed(ws,work)
   const project='cycle'
@@ -160,22 +263,24 @@ test('personal status answers can track work in flight and follow a citation fro
   await tick()
   ws.command('jordan',question(project,'Explain [1] in the brief. Who is working now?'))
   const {project:header,evidence}=parsed(calls[1])
-  assert.deepEqual(header.running,[{member:'Alex Rivera',thread:'Check',question:'Alternate assumption'}])
+  assert.deepEqual(header.running,[{member:'Alex Rivera',speaker:ws.projects.speaker(project,'alex').speaker,thread:'Check',question:'Alternate assumption'}])
   assert.doesNotMatch(calls[1].prompt,/Unverified model text/)
   assert.equal(header.newResults,1)
   assert.equal(header.overview,undefined)
   assert.equal(evidence.filter(e=>e.sinceBrief)[0].reply,'Later finding')
   assert.equal(current(ws,'jordan').chat[0].sources[0].point,first.id)
-  ws.command('maya',cmd('brief',{project}))
-  assert.doesNotMatch(calls[2].prompt,/Alternate assumption|Unverified model text|Who is working now/)
-  calls[2].resolve({reply:'Both results [1] [2]'})
   calls[1].resolve({reply:'One run in progress.'})
+  await tick()
+  ws.command('maya',cmd('brief',{project}))
+  assert.doesNotMatch(calls[2].prompt,/Unverified model text/)
+  assert.match(calls[2].prompt,/Who is working now/)
+  calls[2].resolve({reply:'Both results [1] [2]'})
   work[1].resolve({reply:'Reviewed'})
   await tick()
   assert.equal(current(ws).newResults,1)
 })
 
-test('stopping private requests and failed refreshes preserve the shared brief and exclude unfinished answers',async t=>{
+test('stopping shared requests and failed refreshes preserve the brief and exclude unfinished answers',async t=>{
   const {ws,work,calls}=fixture(t)
   await seed(ws,work)
   const project='cycle'
@@ -212,7 +317,7 @@ test('only a reviewed task can run, in a fresh thread or from an exact source sn
   const first=await seed(ws,work)
   ws.uploadFile('maya','cycle','later.txt',Buffer.from('Later'))
   const before=room(ws,'cycle')
-  ws.command('alex',question(project,'Test my private idea'))
+  ws.command('alex',question(project,'Test my proposed idea'))
   calls[0].resolve({reply:'Review this proposal before starting research.'})
   await tick()
   assert.equal(work.length,1)
@@ -224,7 +329,7 @@ test('only a reviewed task can run, in a fresh thread or from an exact source sn
   assert.equal(work[1].question,task.body)
   assert.equal(work[1].actor,'Alex Rivera')
   assert.deepEqual(work[1].forkHistory.map(e=>e.reply),['Reported finding'])
-  assert.doesNotMatch(JSON.stringify(work[1].history),/private idea/)
+  assert.doesNotMatch(JSON.stringify(work[1].history),/proposed idea/)
   assert.deepEqual(ws.projectFiles.list(work[1].fileSnapshot).map(f=>f.path),['original.txt'])
   work[1].resolve({reply:'Second experiment'})
   await tick()
@@ -255,16 +360,18 @@ test('rejects cross-project sources, foreign identity, malformed operations and 
   const project=ws.command('alex',cmd('project',{body:'Separate'})).id
   const bad=[
     cmd('project',{body:'x\ny'}),cmd('project',{body:' '}),
-    question('cycle','x'.repeat(4001)),question(project,'No research yet'),
-    cmd('coordinate',{project,body:'Where?',room:'cycle'}),
+    question('cycle','x'.repeat(4001)),cmd('brief',{project}),
+    cmd('projectAsk',{project,body:'Where?',room:'cycle'}),
     cmd('delegate',{project,room:'cycle',point:first.id,body:'Invalid'}),
     cmd('delegate',{project,point:first.id,body:'Invalid'}),
     cmd('delegate',{project,title:'bad\nname',body:'Task'}),
     cmd('delegate',{project:'cycle',room:'cycle',point:'unknown',body:'Invalid'}),
-    cmd('coordinate',{project:'cycle',body:'Test',history:[]}),
+    cmd('projectAsk',{project:'cycle',body:'Test',history:[]}),
+    cmd('projectAsk',{project:'cycle',body:'Test',speaker:'Member 1'}),
+    cmd('projectAsk',{project:'cycle',body:'Test',actor:'alex'}),
     cmd('brief',{project:'cycle',body:'Custom prompt'}),
     cmd('brief',{project:'cycle',actor:'maya'}),
-    cmd('coordinate',{project:'cycle',body:'Test',model:'arbitrary'})
+    cmd('projectAsk',{project:'cycle',body:'Test',model:'arbitrary'})
   ]
   for(const action of bad)assert.throws(()=>ws.command('alex',action),{status:400})
   assert.throws(()=>ws.command('visitor',question('cycle','Other')),{status:403})
@@ -344,6 +451,7 @@ test('team notes use optimistic revisions and invalidate a brief in progress wit
   assert.equal(parsed(calls[1]).project.sharedNotes.decisions,'Vary the seed')
   assert.doesNotMatch(calls[1].prompt,/First answer|Hold the seed/)
   calls[1].resolve({reply:'Notes changed.'})
+  await tick()
   ws.command('alex',cmd('brief',{project}))
   calls[2].resolve({reply:'Updated answer [1]'})
   await tick()
@@ -409,7 +517,7 @@ test('a late match is found through the index and native reads can only page sel
   ws.transcript=()=>assert.fail('Retrieval should not walk thread transcripts')
   ws.all=(sql,...args)=>{
     const rows=all(sql,...args)
-    if(rows.some(r=>r.reply))assert.ok(rows.length<=32)
+    if(rows.some(r=>r.reply))assert.ok(rows.length<=100)
     return rows
   }
   ws.command('maya',question(project,'Find the auroral spectrum.'))

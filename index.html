@@ -67,7 +67,7 @@
       <div class="hold" role="status" hidden></div>
       <div class="columns">
         <section class="coordinator" aria-label="Project coordinator" hidden>
-          <section class="coordPanel" aria-label="Project brief and personal questions">
+          <section class="coordPanel" aria-label="Project brief and shared conversation">
             <div class="bar coordLead">
               <span class="ic" data-i="model"></span>
               <h2 class="grow">Project coordinator</h2>
@@ -78,20 +78,22 @@
             </div>
             <div class="coordReading">
               <section class="coordBrief" aria-label="Shared project brief"></section>
-              <div class="coordPersonal">
-                <h3>Your questions</h3>
-                <p class="quiet">Personal to your account. These questions stay out of the shared brief and research threads.</p>
+              <div class="bar coordConversation">
+                <h3 class="grow">Shared conversation</h3>
+                <button class="link" data-do="archive" aria-haspopup="dialog" hidden><span class="ic" data-i="lock"></span>My private archive</button>
               </div>
-              <div class="coordMessages" aria-live="polite" aria-relevant="additions"></div>
+              <button class="link" data-do="olderChat" hidden>Load earlier messages</button>
+              <div class="coordMessages" role="log" aria-label="Shared coordinator messages" aria-relevant="additions text"></div>
             </div>
+            <div class="coordJump" hidden><button data-do="jumpCoord"></button></div>
             <div class="compose coordComposer">
               <button class="link coordFocus" data-do="clearFocus" hidden title="Clear thread focus"><span></span><span class="ic" data-i="close"></span></button>
               <div class="coordWait quiet" role="status" hidden></div>
-              <textarea class="coordQuestion" rows="1" maxlength="4000" aria-label="Ask the project coordinator" placeholder="Ask about this project or find a result…"></textarea>
+              <textarea class="coordQuestion" rows="1" maxlength="4000" aria-label="Ask the project coordinator" aria-describedby="coord-audience" placeholder="Ask the coordinator about this project…"></textarea>
               <div class="toolrow">
                 <button class="link" data-do="delegate" title="Start an experiment in a separate shared thread"><span class="ic" data-i="new"></span>Delegate task</button>
                 <div class="grow"></div>
-                <span class="coordPrivacy quiet"><span class="ic" data-i="lock"></span>Personal</span>
+                <span class="coordAudience quiet" id="coord-audience"><span class="ic" data-i="users"></span>Shared with lab</span>
                 <button class="send" data-do="coordinate" aria-label="Ask coordinator"><span class="ic" data-i="up"></span></button>
               </div>
             </div>
@@ -218,6 +220,23 @@
     <button class="bringInline" data-do="import"><span class="ic" data-i="bring"></span>Import an existing chat</button>
     <div class="buttons"><button data-do="dismiss">Cancel</button><button class="primary" data-do="create">Create</button></div>
     <p class="problem" role="alert" hidden></p>
+  </dialog>
+  <dialog class="discussionDialog" aria-labelledby="discussion-heading">
+    <div class="dialogHead">
+      <strong class="grow" id="discussion-heading">Shared discussion</strong>
+      <button data-do="dismiss" class="iconButton" aria-label="Close discussion reference"><span class="ic" data-i="close"></span></button>
+    </div>
+    <div class="discussionSource"></div>
+  </dialog>
+  <dialog class="archiveDialog" aria-labelledby="archive-heading">
+    <div class="dialogHead">
+      <strong class="grow" id="archive-heading">My private archive</strong>
+      <button data-do="dismiss" class="iconButton" aria-label="Close archive"><span class="ic" data-i="close"></span></button>
+    </div>
+    <p class="quiet archiveScope">Your earlier questions are read-only. They stay out of the shared conversation, briefs and project memory.</p>
+    <button class="link" data-do="olderArchive" hidden>Load earlier questions</button>
+    <p class="problem" role="alert" hidden></p>
+    <div class="archiveList"></div>
   </dialog>
   <dialog class="memoryDialog" aria-labelledby="memory-heading">
     <div class="dialogHead">

@@ -5,11 +5,14 @@
 const { buildContext, intent } = require('./coordinator-context')
 const memory = require('./project-memory')
 
-function channel(project, actor, brief) {
-  // Real thread ids cannot contain colons. Concurrent readers therefore have
-  // distinct locks and metering baselines, even within the same project.
-  return brief ? 'brief:' + project : 'guide:' + project + ':' + actor
-}
+// Both kinds of turn advance the same conversation and metering baseline.
+// Research thread IDs cannot contain colons.
+const channel = project => 'coordinator:' + project
+const record = `SELECT m.id,m.kind,m.actor,m.body AS question,m.reply,m.status,m.stamp,c.*,
+  coalesce(v.revision,0) AS revision,s.discussions,d.number FROM messages m
+  JOIN coordinator_records c ON c.message=m.id LEFT JOIN brief_revisions v ON v.message=m.id
+  LEFT JOIN coordinator_snapshots s ON s.message=m.id LEFT JOIN memory_discussions d ON d.message=m.id
+  WHERE m.room=? AND `
 const preview = (s, n) => s.length <= n ? s : s.slice(0, n - 1).toWellFormed() + '…'
 
 class Projects {
@@ -30,6 +33,16 @@ class Projects {
           sources TEXT NOT NULL, partial INTEGER NOT NULL, task TEXT
         );
         CREATE INDEX IF NOT EXISTS by_reader ON messages(room,kind,actor);
+        CREATE TABLE IF NOT EXISTS project_speakers (
+          project TEXT NOT NULL, actor TEXT NOT NULL, number INTEGER NOT NULL,
+          PRIMARY KEY(project,actor), UNIQUE(project,number)
+        );
+        CREATE TABLE IF NOT EXISTS coordinator_snapshots (
+          message TEXT PRIMARY KEY REFERENCES messages(id), discussions INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS coordinator_sessions (
+          project TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE, base TEXT NOT NULL
+        );
         -- Keep the completion order independent of the submission order.
         -- The source message remains the only copy of its contents.
         CREATE TABLE IF NOT EXISTS research_updates (
@@ -84,9 +97,45 @@ class Projects {
     return this.ws.get('SELECT coalesce(max(ordinal),0) AS n FROM memory_turns WHERE project=?',project).n
   }
 
+  // Display names can collide. Use a stable project-local label alongside
+  // the name instead of sending account identifiers to the model.
+  speaker(project,actor) {
+    const ws=this.ws
+    let row=ws.get('SELECT number FROM project_speakers WHERE project=? AND actor=?',project,actor)
+    if (!row) {
+      row=ws.get(`INSERT INTO project_speakers SELECT ?,?,1+coalesce(max(number),0)
+        FROM project_speakers WHERE project=? RETURNING number`,project,actor,project)
+    }
+    return {author:ws.names[actor]||'Former member',speaker:'Member '+row.number}
+  }
+
+  discussions(project) {
+    return memory.discussionCount(this.ws,project)
+  }
+
+  native(project) {
+    const row=this.ws.get('SELECT session,base FROM coordinator_sessions WHERE project=?',project)
+    return row ? {sessionId:row.session,nativeBase:JSON.parse(row.base)} : {sessionId:null,nativeBase:null}
+  }
+
+  // Cold-start recovery is independent of browser pagination. Only committed
+  // public discussion is eligible. Old citation numbers refer to past prompts.
+  recovery(project) {
+    const labels=new Map()
+    return this.ws.all(`SELECT d.number,m.actor,m.body AS question,m.reply FROM memory_discussions d
+      JOIN messages m ON m.id=d.message AND m.room=d.project
+      WHERE d.project=? AND m.kind='projectAsk' AND m.status='done' ORDER BY d.number`,project)
+      .map(({actor,...row})=>{
+        if (!labels.has(actor)) labels.set(actor,this.speaker(project,actor))
+        return {...labels.get(actor),...row}
+      })
+  }
+
   latestBrief(project) {
-    return this.ws.get(`SELECT c.completed,c.sources,m.reply,coalesce(v.revision,0) AS revision FROM messages m
+    return this.ws.get(`SELECT c.completed,c.sources,m.reply,coalesce(v.revision,0) AS revision,
+      coalesce(s.discussions,0) AS discussions FROM messages m
       JOIN coordinator_records c ON c.message=m.id LEFT JOIN brief_revisions v ON v.message=m.id
+      LEFT JOIN coordinator_snapshots s ON s.message=m.id
       WHERE m.room=? AND m.kind='brief' AND m.status='done' ORDER BY m.rowid DESC LIMIT 1`, project)
   }
 
@@ -109,35 +158,37 @@ class Projects {
     this.ws.changed()
   }
 
-  // Select evidence from the index before opening any conversations. No
-  // private history is available to a shared brief or another member.
+  // Shared questions and newcomer briefs have the same project boundaries.
+  // Nothing from the pre-1.4 personal assistant is eligible for this path.
   context(project, actor, question='', focusRoom) {
     const ws=this.ws, id=project.id
     const completed=this.count(id)
     const {revision,...notes}=this.notes(id)
-    const history = question ? ws.all(`SELECT m.body AS question,m.reply,c.sources FROM messages m
-      JOIN coordinator_records c ON m.id=c.message
-      WHERE m.room=? AND m.actor=? AND m.kind='coordinate' AND m.status='done'
-      ORDER BY m.rowid DESC LIMIT 8`, id, actor).reverse()
-      .map(t => ({...t, sources:JSON.parse(t.sources)})) : []
+    const {author:member,speaker}=this.speaker(id,actor)
+    const discussions=this.discussions(id)
+    const history=memory.sharedHistory(ws,id,{question,member,speaker})
+    const lastSeen=ws.get(`SELECT c.completed FROM messages m JOIN coordinator_records c ON c.message=m.id
+      JOIN coordinator_snapshots s ON s.message=m.id
+      WHERE m.room=? AND m.kind IN ('brief','projectAsk') AND m.status='done' ORDER BY m.rowid DESC LIMIT 1`,id)?.completed
     const latest=this.latestBrief(id)
     const brief=latest ? {reply:latest.reply, sources:JSON.parse(latest.sources),
-      outdated:latest.revision!==revision, newResults:completed-latest.completed} : undefined
-    const member=question ? ws.names[actor] : undefined
-    const input={title:project.title,history,question,brief,focusRoom,member,completed,notes}
+      outdated:latest.revision!==revision, newResults:completed-latest.completed,
+      newDiscussions:discussions-latest.discussions} : undefined
+    const input={title:project.title,history,question,brief,focusRoom,member,speaker,completed,notes,lastSeen,discussions}
     const threads=memory.candidates(ws,id,intent(input),focusRoom,history.at(-1),brief,!!question,completed)
-    // A private status query may see submitted tasks. Never include streamed
-    // previews, tool output, another member's follow-ups or unquoted posts.
+    // Never include streamed previews, raw tool output or unquoted posts.
     const running=[]
-    if (question) for (const [room,run] of ws.running) {
+    for (const [room,run] of ws.running) {
       if (run.coordinator || run.summary || this.projectOf(room)!==id) continue
       const m=ws.get(`SELECT t.title,m.body,m.refs FROM threads t JOIN messages m ON t.id=m.room
         WHERE m.id=? AND m.kind='ask' AND m.status='running'`,run.id)
-      if (m) running.push({member:ws.names[run.actor],thread:m.title,question:preview(m.body||JSON.parse(m.refs)[0]?.body||'',180)})
+      if (m) running.push({member:ws.names[run.actor],speaker:this.speaker(id,run.actor).speaker,
+        thread:m.title,question:preview(m.body||JSON.parse(m.refs)[0]?.body||'',180)})
     }
     const result=buildContext({...input,threads,running})
-    const readExchange=result.partial && result.sources.length ? memory.reader(ws,id,result.sources) : undefined
-    return {...result,completed,revision,readExchange}
+    const readExchange=memory.reader(ws,id,result.sources)
+    const searchProject=memory.searcher(ws,id,result.sources)
+    return {...result,completed,revision,discussions,project:id,readExchange,searchProject}
   }
 
   activity(project, newResults=0) {
@@ -157,31 +208,71 @@ class Projects {
       }))
   }
 
-  state(project, actor) {
-    const ws = this.ws
-    const completed = this.count(project)
-    const book = {...this.notes(project),threads:memory.directory(ws,project)}
-    const query = `SELECT m.id,m.actor,m.body AS question,m.reply,m.status,m.stamp,c.*,coalesce(v.revision,0) AS revision FROM messages m
-      JOIN coordinator_records c ON c.message=m.id LEFT JOIN brief_revisions v ON v.message=m.id WHERE m.room=? AND `
-    const entry = (row, brief=false) => {
-      if (!row) return null
-      const {id,actor,question,reply,status,stamp,sources,partial,task} = row
-      const cost = ws.provider.requiresBudget ? {
-        attemptUsd:ws.ledger.summary({threadId:channel(project,actor,brief),turnId:id}).turn
-      } : {}
-      return {id,actor,question,reply:reply || '',status,stamp,partial:!!partial,
-        stale:completed !== row.completed || (brief && row.revision!==book.revision), ...(brief?{covered:row.completed}:{}),
-        sources:JSON.parse(sources), ...(task ? {task} : {}), ...cost}
+  entry(row,project) {
+    if (!row) return null
+    const ws=this.ws
+    const {id,actor,question,reply,status,stamp,sources,partial,task,number,kind}=row
+    const legacy=kind==='coordinate'
+    const key=legacy?'guide:'+project+':'+actor:
+      kind==='brief'&&row.discussions==null?'brief:'+project:channel(project)
+    const cost=ws.provider.requiresBudget
+      ? {attemptUsd:ws.ledger.summary({threadId:key,turnId:id}).turn} : {}
+    const run=ws.running.get(key)
+    return {id,actor,question,reply:reply||'',status,stamp,partial:!!partial,number,
+      ...(row.discussions!=null?{throughDiscussion:row.discussions}:{}),
+      ...(!legacy?this.speaker(project,actor):{}),
+      ...(run?.id===id&&run.progress?{progress:run.progress}:{}),
+      sources:JSON.parse(sources),...(task?{task}:{}),...cost}
+  }
+
+  // Resolve a citation directly, even when it predates the current page.
+  discussion(actor,project,number) {
+    if (!Object.hasOwn(this.ws.members,actor)) this.refuse('Unknown member.',403)
+    this.requireProject(project)
+    if (!Number.isSafeInteger(number)||number<=0) this.refuse('Invalid discussion number.')
+    const row=this.ws.get(record+"m.kind='projectAsk' AND m.status='done' AND d.project=m.room AND d.number=?",project,number)
+    if (!row) this.refuse('Discussion unavailable.',404)
+    return this.entry(row,project)
+  }
+
+  // Use an immutable cursor scoped to the same project and visibility.
+  // An archive query is always bound to the authenticated member.
+  page(actor,project,before=null,archive=false) {
+    if (!Object.hasOwn(this.ws.members,actor)) this.refuse('Unknown member.',403)
+    this.requireProject(project)
+    const scope=archive?"m.kind='coordinate' AND m.actor=?":"m.kind='projectAsk'"
+    const args=archive?[project,actor]:[project]
+    let range=''
+    if (before!=null) {
+      const cursor=this.ws.get('SELECT m.rowid AS pos FROM messages m WHERE m.room=? AND '+scope+' AND m.id=?',...args,before)
+      if (!cursor) this.refuse('History position unavailable.',404)
+      args.push(cursor.pos)
+      range=' AND m.rowid<?'
     }
-    const chat = ws.all(query + "m.kind='coordinate' AND m.actor=? ORDER BY m.rowid DESC LIMIT 40",
-      project, actor).reverse().map(r => entry(r))
-    const brief = entry(ws.get(query + "m.kind='brief' ORDER BY m.rowid DESC LIMIT 1", project), true)
-    const previousBrief = brief && brief.status !== 'done' ? entry(ws.get(query +
-      "m.kind='brief' AND m.status='done' ORDER BY m.rowid DESC LIMIT 1",project), true) : null
+    const rows=this.ws.all(record+scope+range+' ORDER BY m.rowid DESC LIMIT 41',...args)
+    return {entries:rows.slice(0,40).reverse().map(r=>this.entry(r,project)),hasEarlier:rows.length>40}
+  }
+
+  state(project,actor) {
+    const ws=this.ws
+    const completed=this.count(project),discussions=this.discussions(project)
+    const book={...this.notes(project),threads:memory.directory(ws,project)}
+    const {entries:chat,hasEarlier}=this.page(actor,project)
+    const archiveCount=ws.get("SELECT count(*) AS n FROM messages WHERE room=? AND actor=? AND kind='coordinate'",project,actor).n
+    const fetchBrief=onlyDone=>{
+      const row=ws.get(record+"m.kind='brief'"+(onlyDone?" AND m.status='done'":"")+" ORDER BY m.rowid DESC LIMIT 1",project)
+      if (!row) return null
+      const stale=completed!==row.completed||row.revision!==book.revision||discussions!==(row.discussions??0)
+      return {...this.entry(row,project),covered:row.completed,coveredDiscussions:row.discussions??0,stale}
+    }
+    const brief=fetchBrief(false)
+    const previousBrief=brief&&brief.status!=='done'?fetchBrief(true):null
     const saved=brief?.status==='done'?brief:previousBrief
     const newResults=saved?completed-saved.covered:0
-    return {project, completed, memory:book, brief, previousBrief, chat, newResults, activity:this.activity(project,newResults),
-      running:[...ws.running.values()].filter(r => r.coordinator).length}
+    const newDiscussions=saved?discussions-saved.coveredDiscussions:0
+    return {project,shared:true,completed,memory:book,brief,previousBrief,chat,hasEarlier,archiveCount,
+      discussions,newDiscussions,newResults,activity:this.activity(project,newResults),
+      running:[...ws.running.values()].filter(r=>r.coordinator).length}
   }
 }
 

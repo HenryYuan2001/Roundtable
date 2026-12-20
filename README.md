@@ -36,15 +36,16 @@ The interesting result is the exception. On 10 nodes, a shortcut spanning four e
 
 ## Join a project in progress
 
-Each project has its own coordinator. Open **Cycle networks** in the sidebar as Maya and select **Generate brief**. Leave that page open while Alex tries the 10-node case in **Shortest paths on a cycle**.
+**One project, one shared coordinator.** Open **Cycle networks** in the sidebar. A new member can start with the brief, read the discussion that led to a decision and check the original research behind it. Opening the page shows the saved brief or an instant overview from notes and recent results.
 
-![Maya asks what changed since the shared brief. The coordinator points to Alex's new 10-node result, highlighted in Project activity.](docs/coordinator.png)
+![Jordan joins Cycle networks. The brief links to three studies and separates Maya's proposal for 16 nodes from the results. Alex asks about her proposal in the same conversation.](docs/coordinator.png)
 
-1. **Find the new result.** Watch **Project activity** update. Ask *What changed since the last brief?* Click a numbered reference to open the original question and answer.
-2. **Follow up.** Your coordinator conversation stays with your member profile. Colleagues see the shared brief and the research threads. Choose **Update brief** when the team needs a new overview.
-3. **Try another case.** Ask *Try a 14-node cycle.* Review the task and its starting point, then select **Start research**. The new thread appears in the same project under your name. Its progress feeds back into project activity.
+1. **As Maya**, tell the coordinator *I suggest testing 16 nodes next to compare with Alex's 15-node result.*
+2. **As Alex**, ask *What did Maya suggest for the next test?* Both members see the same conversation. The server identifies each speaker.
+3. **As Jordan**, open the project and select **Generate brief** or **Update brief**. Look for what the team tested, what Codex reported and what remains open. Follow a numbered reference to the original exchange.
+4. **Try another case.** Select **Delegate task**, review the proposed experiment and choose **Start research**. A separate thread runs it under your name. The coordinator can then report its progress.
 
-Reading a saved brief and following activity make no model calls. In a live lab, generating a brief, asking the coordinator and launching an experiment each use the lab's API budget. The [user guide](GUIDE.md#work-with-a-project-coordinator) explains source selection, member privacy and what gets shared.
+The overview and saved brief are free to read. In a live lab, creating or updating a brief, asking the coordinator and starting an experiment use the lab's API budget. See [what gets shared](GUIDE.md#privacy-and-context) for the upgrade from private questions.
 
 ## Project memory
 
@@ -52,9 +53,9 @@ Open **Project memory** in the coordinator to see your team's decisions alongsid
 
 ![Shared project notes and an automatically updated thread index. Alex's latest result and Maya's earlier exchange link back to their sources.](docs/memory.png)
 
-Each completed exchange updates the local SQLite search index and the rolling thread excerpts. That step uses **zero model tokens**. When you ask a question, Roundtable selects relevant evidence. Codex can read more of a selected exchange if the excerpt leaves out a detail. The team controls when to update the AI-written brief.
+Roundtable indexes completed research and shared discussions locally. In live mode the coordinator keeps one read-only Codex conversation active per project. Codex manages the active context and automatic compaction. The coordinator can search earlier discussion by speaker or topic and look up research sources again after compaction.
 
-In a [reproducible offline benchmark](docs/benchmark.md) with 40 threads and 4,000 exchanges, the question *Which network did Alex test?* took 1,842 input tokens in the coordinator prompt, down from 18,628 in 1.2. Updating a cited brief after ten new results used 2,745, down from 18,581. These counts cover the rendered prompt. Tool definitions, follow-up reads and model output have separate costs.
+After a restart or an hour of inactivity, Roundtable rebuilds the conversation from saved public project messages, notes and evidence. Older material remains searchable. See [context and recovery](GUIDE.md#privacy-and-context) and the [historical 1.2–1.3 benchmark](docs/benchmark.md).
 
 ## Catch up on a study
 
@@ -73,10 +74,12 @@ flowchart TD
     A["Lab members in their browsers"] <-->|HTTPS| B["Roundtable server · Node.js"]
     B -->|Sign-in| C["Google OpenID Connect"]
     B <-->|Save and restore| D[("SQLite and file snapshots")]
-    D -->|Index each completed exchange| I["Project memory · SQLite FTS5"]
-    I -->|Selected evidence| B
+    D -->|Index shared discussions and research| I["Project memory · SQLite FTS5"]
+    B <-->|One shared conversation per project| J["Read-only Codex coordinator"]
+    J <-->|Search and read within this project| I
+    J <-->|Briefs and follow-ups| F["OpenAI API"]
     B <-->|Private stdio| E["Codex App Server"]
-    E <-->|Model calls and optional search| F["OpenAI API"]
+    E <-->|Model calls and optional search| F
     E <-->|Native tools| G["Isolated Linux executor"]
     G --> H["Project files in /workspace"]
 ```
@@ -84,8 +87,8 @@ flowchart TD
 | Component | Responsibility |
 | --- | --- |
 | [Browser](src/demo.js) | Shows who is present, streams answers, and keeps discussion separate from model requests. |
-| [Project coordinator](src/projects.js) | Tracks each project's threads and activity. [Selects evidence](src/coordinator-context.js) for shared briefs and personal follow-ups. A member reviews the task before starting a separate research thread. |
-| [Project memory](src/project-memory.js) | Indexes completed work, keeps team notes separate from excerpts, and limits native Codex reads to selected project sources. |
+| [Project coordinator](src/projects.js) | Keeps the same attributed conversation for all members of a project. [Selects evidence](src/coordinator-context.js) for newcomer briefs and follow-ups. A member reviews the task before starting a separate research thread. |
+| [Project memory](src/project-memory.js) | Indexes completed work and shared discussion, keeps team notes separate from excerpts and limits native Codex reads to the current project. |
 | [Roundtable server](server.js) | Verifies invited members, coordinates one active question per study, and attributes [estimated spending](src/usage-ledger.js) to the person who submitted it. |
 | [Native Codex session](src/native-session.js) | Starts, resumes, or forks a Codex thread. Codex manages context, compaction, tool calls, and optional review by a second agent. |
 | [Project environment](src/research-environment.js) | Runs the native executor inside Bubblewrap. Python and shell commands can work on the current project copy without access to the lab API key or direct internet access. |

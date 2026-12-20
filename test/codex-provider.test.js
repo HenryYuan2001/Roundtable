@@ -50,6 +50,7 @@ function fixture(t, modify = () => {}, overrides = {}) {
       const messages = []
       const result = value => messages.push({ id: req.id, result: value })
       if (req.method === 'initialize') result({})
+      if (req.method === 'thread/inject_items') result({})
       if (req.method === 'account/login/start') result({type:'apiKey'})
       if (req.method === 'model/list') result({
         data: (settings.catalog ?? [{ model: settings.model, efforts: ['high', 'xhigh', 'max'] }]).map(entry => ({
@@ -370,7 +371,7 @@ test('concurrent coordinator questions and the shared brief have independent pro
 })
 
 // Replay the 0.179.0 request sequence captured by the native loopback test.
-function sourceLookup(list, edit = () => {}) {
+function sourceLookup(list, edit = () => {}, tool = 'read_exchange') {
   let turn, tail, i = 0, source
   return (req, messages) => {
     if (req.method === 'turn/start') {
@@ -387,7 +388,7 @@ function sourceLookup(list, edit = () => {}) {
     } else return
     if (i === list.length) messages.push(...tail)
     else {
-      source = {namespace:null,tool:'read_exchange',arguments:list[i],callId:'source-'+i}
+      source = {namespace:null,tool,arguments:list[i],callId:'source-'+i}
       const item = {...source, type:'dynamicToolCall', id:source.callId, status:'inProgress'}
       messages.push({method:'item/started',params:{...turn,item}},
         {method:'item/tool/call',id:i,params:{...turn,...source}})
@@ -700,6 +701,144 @@ test('interrupted turn preserves reported usage and ends its process', async t =
   await assert.rejects(pending)
   assert.deepEqual(charged, [usage(10, 4, 3)])
   assert.equal(calls[0].child.killed, true)
+})
+
+const projectInput={
+  threadId:'coordinator:alpha',prompt:'What did we learn?',onUsage:()=>{},
+  readExchange:()=>({part:'snippet'}),searchProject:()=>({research:[],discussion:[]})
+}
+
+test('Coordinator checkpoints are bound to one project and one native turn', async t => {
+  const {provider,calls,requests}=fixture(t,undefined,{persistent:true})
+  const run=options=>provider.projectTurn({...projectInput,...options})
+  const first=run()
+  await assert.rejects(run(),/busy/)
+  const [a,b]=await Promise.all([first,run({threadId:'coordinator:beta'})])
+  assert.notEqual(a.sessionId,b.sessionId)
+  assert.notEqual(a.nativeBase.family,b.nativeBase.family)
+  assert.equal(provider.canContinue('alpha',a.sessionId,a.nativeBase),false)
+  await assert.rejects(run({...a,threadId:'alpha'}),/Invalid/)
+  await assert.rejects(run({...a,threadId:'coordinator:beta'}),/checkpoint/)
+  await assert.rejects(run({...a,sessionId:b.sessionId}),/checkpoint/)
+  await assert.rejects(run({...a,nativeBase:{...a.nativeBase,inputTokens:900}}),/checkpoint/)
+  await assert.rejects(run(),/checkpoint/)
+  const next=await run({...a,recoveryHistory:()=>{throw Error('Do not replay live history')}})
+  assert.equal(next.sessionId,a.sessionId)
+  assert.equal(next.recovered,false)
+  assert.equal(next.nativeBase.inputTokens,20)
+  await assert.rejects(run(a),/checkpoint/)
+  assert.equal(calls.length,2)
+  assert.equal(requests.filter(r=>r.method==='turn/start').length,3)
+  for(const {params} of requests.filter(r=>r.method==='thread/start')){
+    assert.deepEqual(params.dynamicTools.map(t=>t.name),['read_exchange','search_project'])
+    assert.equal(params.isolatedDynamicTools,true)
+    assert.equal(params.ephemeral,true)
+    assert.deepEqual(params.environments,[])
+    assert.equal(params.useSearchMcp,false)
+    assert.equal(params.sandbox,'read-only')
+    assert.equal(params.approvalPolicy,'never')
+    assert.match(params.developerInstructions,/project\.speaker.*reset each turn.*shared discussion.*never research evidence/)
+  }
+  assert.doesNotMatch(JSON.stringify(requests),/coordinator:alpha|coordinator:beta|thread\/resume/)
+  provider.close()
+  assert.ok(calls.every(c=>c.child.killed))
+})
+
+test('shared search accepts multiple lookups but rejects extra scope, secrets and unsafe arguments',async t=>{
+  const queries=[{query:'  Discuss '},{query:'before',limit:1},{query:'middle',limit:16},{query:'after'},
+    {query:'text',project:'beta'},{query:'text',limit:0},{query:'text',limit:17},
+    {query:''},{query:'a'.repeat(513)},{query:'redacted'},{query:'throw'}]
+  const {provider,requests,charged}=fixture(t,sourceLookup(queries,undefined,'search_project'))
+  const seen=[]
+  await provider.projectTurn({...projectInput,onUsage:u=>charged.push(u),searchProject:args=>{
+    seen.push(args)
+    if(args.query==='throw')throw new Error(secret)
+    return {discussion:[{reply:args.query==='redacted'?secret:'Discussed.'}]}
+  }})
+  assert.deepEqual(seen.map(s=>s.query),['Discuss','before','middle','after','redacted','throw'])
+  assert.deepEqual(seen.map(s=>s.limit),[8,1,16,8,8,8])
+  assert.deepEqual(charged.at(-1),usage(120,26,49))
+  const responses=requests.filter(r=>r.result)
+  assert.ok(responses.slice(0,4).every(r=>r.result.success))
+  assert.ok(responses.slice(4).every(r=>!r.result.success))
+  assert.ok(!JSON.stringify(responses).includes(secret))
+})
+
+test('a failed Coordinator worker is discarded and can only recover verified prior discussion',async t=>{
+  let error=false
+  const {provider,calls,requests}=fixture(t,(req,messages)=>{
+    if(error&&req.method==='turn/start') messages.at(-2).params.item.type='commandExecution'
+  })
+  const run=options=>provider.projectTurn({...projectInput,...options})
+  const first=await run()
+  error=true
+  await assert.rejects(run({...first,prompt:'discarded request'}),/failed/)
+  assert.equal(calls[0].child.killed,true)
+  error=false
+  const row={number:1,speaker:'Member 1',author:'Amy',question:'Original',reply:first.reply,extra:'untrusted-extra'}
+  await assert.rejects(run({...first,recoveryHistory:()=>[{...row,reply:secret}]}),/failed/)
+  assert.equal(calls[1].child.killed,true)
+  const restored=await run({...first,recoveryHistory:()=>[row]})
+  assert.equal(restored.recovered,true)
+  assert.notEqual(restored.sessionId,first.sessionId)
+  const injections=requests.filter(r=>r.method==='thread/inject_items')
+  assert.equal(injections.length,1)
+  assert.equal(injections[0].params.threadId,restored.sessionId)
+  assert.doesNotMatch(JSON.stringify(injections),/untrusted-extra|discarded request/)
+})
+
+test('idle projects release the child and restore a bounded contiguous tail with older discussion searchable',async t=>{
+  const {provider,calls,requests}=fixture(t)
+  const timeout=globalThis.setTimeout
+  let release
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===60*60*1000)release=fn
+    return timeout(fn,ms,...args)
+  })
+  const start=await provider.projectTurn(projectInput)
+  release()
+  assert.equal(calls[0].child.killed,true)
+  const history=Array.from({length:50},(_,i)=>({number:i+1,speaker:'Member 1',author:'Amy',
+    question:'Question '+(i+1),reply:'x'.repeat(12000)}))
+  const restored=await provider.projectTurn({...projectInput,...start,recoveryHistory:()=>history})
+  assert.equal(restored.recovered,true)
+  const {items}=requests.find(r=>r.method==='thread/inject_items').params
+  assert.ok(Buffer.byteLength(JSON.stringify(items))<161000)
+  assert.match(items[0].content[0].text,/search_project/)
+  const numbers=items.slice(1).filter(r=>r.role==='user').map(r=>JSON.parse(r.content[0].text).recoveredDiscussion)
+  assert.deepEqual(numbers,history.slice(-numbers.length).map(r=>r.number))
+  assert.ok(numbers.length>8)
+})
+
+test('a full workspace shares twelve questions and a newcomer brief, then restores member attribution after sleep',async t=>{
+  const {Workspace}=require('../src/workspace')
+  const {provider,calls,requests}=fixture(t)
+  const ws=new Workspace(':memory:',()=>{},provider,1,'local')
+  t.after(()=>ws.close())
+  const project='cycle'
+  const ask=async(i,kind='projectAsk')=>{
+    const id='shared-question-'+i
+    ws.command(i%2?'alex':'maya',{id,project,kind,...(kind==='brief'?{}:{body:'Topic '+i})})
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(ws.get('SELECT status FROM messages WHERE id=?',id).status,'done')
+  }
+  for(let i=0;i<12;i++)await ask(i)
+  await ask(12,'brief')
+  assert.equal(calls.length,1)
+  assert.equal(ws.projects.native(project).nativeBase.inputTokens,130)
+  assert.equal(requests.filter(r=>r.method==='thread/inject_items').length,0)
+  provider.discardProject('coordinator:'+project)
+  await ask(13)
+  assert.equal(calls.length,2)
+  assert.equal(ws.projects.native(project).nativeBase.inputTokens,10)
+  const items=requests.find(r=>r.method==='thread/inject_items').params.items
+  assert.equal(items.length,24)
+  const questions=items.filter(r=>r.role==='user').map(r=>JSON.parse(r.content[0].text).project)
+  assert.deepEqual(questions.map(q=>q.question),Array.from({length:12},(_,i)=>'Topic '+i))
+  assert.equal(questions[0].member,'Maya Chen')
+  assert.equal(questions[1].member,'Alex Rivera')
+  assert.notEqual(questions[0].speaker,questions[1].speaker)
+  assert.equal(questions[0].speaker,questions[10].speaker)
 })
 
 test('workspace attributes successive turns to their respective members', async t => {

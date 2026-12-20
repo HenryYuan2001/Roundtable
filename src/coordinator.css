@@ -30,32 +30,56 @@
 .coordinator h3{font-size:15px;letter-spacing:-.15px}
 .coordLead .link,.coordUpdates .iconButton{display:none}
 .coordBrief{padding:0 0 22px;margin-bottom:22px;border-bottom:1px solid var(--line)}
-.coordBrief>p,.coordPersonal>p{margin:5px 0}
+.coordBrief>p{margin:5px 0}
 .coordBrief>p:not(.quiet){margin-top:10px;color:var(--dim);font-size:14px}
 .coordBrief .link,.coordPlan,.coordSuggest,.coordComposer button.link{color:var(--act)}
 .coordMake,.coordSuggest{font-weight:500;font-size:13px;line-height:1.4;padding:7px 12px;border-radius:18px;border:1px solid var(--edge)}
 .coordMake{flex:none}
 .coordMake:enabled:hover,.coordSuggest:enabled:hover{background:var(--sel)}
-.briefCost{margin-top:6px}
+.coordNotes{font-size:14px;margin:10px 0 12px}
+.coordNotes p{margin:4px 0}
+.coordNotes strong{margin-right:5px}
+.coordResult{display:block;text-align:left;line-height:1.5;font-size:13px;margin:3px -9px;padding:9px;width:calc(100% + 18px)}
+.coordResult>.bar{color:var(--act);margin-bottom:4px;font-size:14px}
+.coordResult>.bar strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.coordResult b{font-weight:550}
+.coordResult .resultExcerpt{display:block;margin-top:3px;color:var(--dim)}
+.coordBrief .briefCost{margin-top:11px}
+.coordConversation{flex-wrap:wrap}
+.coordConversation h3{min-width:155px}
+.coordConversation .link{margin-right:-5px}
+.coordJump{display:flex;justify-content:center;padding-top:4px}
+.coordJump button{white-space:pre;background:var(--panel);color:var(--dim);box-shadow:0 1px 6px #0001;border:1px solid var(--line);padding:5px 12px;border-radius:18px;font-size:12px;font-weight:500}
+.coordJump button:hover{background:var(--side)}
 .coordSuggest{margin:14px 0;max-width:100%;text-align:left;font-weight:400}
 .coordSuggest .ic{transform:rotate(45deg)}
-.coordMessages article{margin-top:22px}
+.coordMessages article{margin-top:22px;scroll-margin-top:12px}
 .coordMessages .reply-title{margin-bottom:6px}
 .coordMessages .userStack{min-width:0}
+.coordMessages .coordPeer :is(.userRow,.userStack){align-items:flex-start}
+.coordMessages .by{flex-wrap:wrap;color:var(--dim);gap:2px 7px}
+.coordMessages .by time{color:var(--muted)}
+.coordMessages .by .av,.coordResult .av{width:21px;height:21px;font-size:9px}
+.coordMessages .reply-title .quiet{font-size:11.5px;font-weight:400}
 .coordPlan{margin:12px 0 0 -4px}
 .coordText{margin-top:10px}
 .coordText.markdown :is(h1,h2,h3,h4){font-size:1.04em;letter-spacing:-.2px;margin:1em 0 .4em}
 .coordText.markdown li+li{margin-top:.5em}
 .coordText [data-origin]{border-radius:6px;background:light-dark(#edf3ff,#273652);color:var(--act);font-size:12px;font-weight:600;line-height:20px;min-width:20px;padding-inline:5px;vertical-align:2px}
 .coordText [data-origin]:hover{color:var(--panel);background:var(--act)}
+.coordText [data-reference]{display:inline;padding:0;color:var(--act);font:inherit;text-decoration:underline;text-underline-offset:3px}
+.discussionDialog{width:min(680px,94vw);overflow-wrap:anywhere}
+.discussionSource{max-height:70dvh;overflow-y:auto;overscroll-behavior:contain;padding:8px 4px 12px}
+.discussionSource .prompt{white-space:pre-wrap;margin:9px 0 18px}
 .coordinator .coordPartial{border-left:2px solid var(--accent);padding-left:9px;margin:9px 0}
 .coordComposer{width:calc(100% - 38px);margin:10px auto 0;gap:6px}
 .coordComposer .toolrow{padding-left:0}
 .coordComposer .coordFocus{align-self:flex-start;max-width:100%;background:var(--side)}
 .coordComposer .link{font-size:13px;gap:6px}
 .coordComposer .coordFocus span:first-child::before{content:'Focus · '}
-.coordPrivacy{margin-right:5px}
-.coordPrivacy .ic,.coordPrivacy .ic svg{width:14px;height:14px;margin:0 3px 1px 0}
+.coordAudience{margin-right:5px}
+.coordAudience .ic,.coordAudience .ic svg{width:14px;height:14px;margin:0 3px 1px 0}
+.coordWait{overflow-wrap:anywhere}
 .coordCost{text-align:center;font-size:11.5px;line-height:1.5;margin:9px 12px 13px;overflow-wrap:anywhere}
 .coordUpdates{width:clamp(300px,30cqw,380px);padding:24px 18px 10px;border-left:1px solid var(--line)}
 .coordUpdates h3{font-size:16px}
@@ -75,6 +99,13 @@
 .taskDialog textarea{display:block;width:100%;resize:vertical;padding:10px 12px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
 .taskDialog textarea:focus{outline:2px solid var(--accent)}
 .taskDialog :is(p,span){overflow-wrap:anywhere}
+.archiveDialog{width:min(630px,94vw);overflow-wrap:anywhere}
+.archiveDialog[open]{display:flex;flex-direction:column}
+.archiveDialog .dialogHead{gap:6px}
+.archiveDialog .link{align-self:flex-start}
+.archiveList{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.archiveList article{border-top:1px solid var(--line);padding:13px 5px}
+.archiveList .prompt{margin:8px 0 13px}
 .memoryDialog{width:min(660px,94vw);padding:0;overflow:hidden;overflow-wrap:anywhere}
 .memoryDialog[open]{display:flex;flex-direction:column}
 .memoryDialog .dialogHead{padding:17px 23px 0;gap:4px}
@@ -134,7 +165,8 @@
 @container (max-width:360px){
   .coordLead>.ic{display:none}
   .coordMake{font-size:12px;padding:6px 10px}
-  .coordPrivacy{display:none}
+  .coordAudience{font-size:11px}
+  .coordAudience .ic,.coordComposer [data-do=delegate] .ic{display:none}
 }
 @container (max-width:320px){
   .head .roster{display:none}

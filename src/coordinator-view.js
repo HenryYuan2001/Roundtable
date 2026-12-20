@@ -1,15 +1,16 @@
 'use strict'
-// Project progress is shared. A member's coordinator history stays separate
-// until they explicitly send a reviewed task to a new research thread.
+// One shared conversation per project. Earlier personal Q&A is fetched only
+// on request and never enters the shared timeline, notes or task drafts.
 window.setupProjectCoordinator=function({
-  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,download,
+  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,api,download,
   current,open,refreshControls
 }){
   const page=q('.coordinator'),reader=q('.coordReading'),field=q('.coordQuestion')
   const who=q('.activityWho'),dialog=q('.taskDialog'),source=q('#task-source')
   const task=q('#task-body'),title=q('#task-title'),send=q('[data-do=dispatch]')
   const drafts=new Map(),pending=new Set()
-  let project,taskProject,sources=[],ready=false,scrollToReply=false
+  const archive=q('.archiveDialog'),archiveList=q('.archiveList'),older=q('[data-do=olderChat]')
+  let project,taskProject,sources=[],ready=false,conversation=[],scrollToReply=false
   const data=()=>current().coordinator
   const threads=()=>current().rooms.filter(t=>t.project===data().project)
   const draft=()=>{
@@ -25,7 +26,8 @@ window.setupProjectCoordinator=function({
   const idsFor=e=>(e?.sources||[]).filter(s=>current().rooms.some(r=>r.id===s.room&&r.project===data().project))
   const refLabel=s=>s.title+' · Exchange '+s.number
 
-  function cite(entry){
+  const reference=q('.discussionDialog')
+  function cite(entry,linkDiscussions=true){
     const node=document.createElement('div')
     node.className='coordText markdown'
     node.innerHTML=window.renderResearchReply(entry.reply)
@@ -33,19 +35,27 @@ window.setupProjectCoordinator=function({
     const allowed=new Set(idsFor(entry))
     while(walk.nextNode()){
       const n=walk.currentNode
-      if(!n.parentElement.closest('pre,code,math')&&n.data.includes('['))nodes.push(n)
+      if(!n.parentElement.closest('pre,code,math,a,button')&&/\[|discussion/i.test(n.data))nodes.push(n)
     }
     for(const n of nodes){
       const parts=[]
       let from=0
-      for(const match of n.data.matchAll(/\[([1-9]\d{0,4})\]/g)){
-        const s=entry.sources[Number(match[1])-1]
-        if(!allowed.has(s))continue
+      for(const match of n.data.matchAll(/\[([1-9]\d{0,4})\]|\bdiscussion\s*#?([1-9]\d*)\b/gi)){
         const b=document.createElement('button')
-        b.dataset.origin=s.room
-        b.dataset.point=s.point
-        b.textContent=match[1]
-        b.title=refLabel(s)
+        if(match[2]){
+          if(!linkDiscussions||!(Number(match[2])<=entry.throughDiscussion))continue
+          b.dataset.reference=match[2]
+          b.textContent=match[0]
+          b.title='Discussion '+match[2]
+          b.setAttribute('aria-haspopup','dialog')
+        }else{
+          const s=entry.sources[Number(match[1])-1]
+          if(!allowed.has(s))continue
+          b.dataset.origin=s.room
+          b.dataset.point=s.point
+          b.textContent=match[1]
+          b.title=refLabel(s)
+        }
         b.setAttribute('aria-label','Open '+b.title)
         parts.push(n.data.slice(from,match.index),b)
         from=match.index+match[0].length
@@ -57,74 +67,189 @@ window.setupProjectCoordinator=function({
   function feedback(entry,label){
     if(running(entry)){
       const stop=entry.actor===current().actor?'<button class="link" data-stop="'+entry.id+'">Stop</button>':''
-      return '<div class="running"><div class="recent">'+label+'…'+fee(entry)+stop+'</div></div>'
+      return '<div class="running"><div class="recent">'+esc(entry.progress||label)+'…'+fee(entry)+stop+'</div></div>'
     }
     const reason={failed:'The request failed.',interrupted:'Interrupted by a server restart.',stopped:'Request stopped.'}[entry?.status]
     return reason?'<p class="quiet coordPartial">'+reason+fee(entry)+'</p>':''
   }
+  // A first visit never starts a billable run. Summarize the shared notes
+  // and link to the latest results while the team has no current AI brief.
+  function overview(c,saved){
+    const m=c.memory,rooms=m.threads
+    const clip=(text,max)=>{
+      text=text.replace(/\s+/g,' ').trim()
+      return esc(text.length>max?text.slice(0,max).trimEnd()+'…':text)
+    }
+    const notes=keys.filter(k=>m[k]?.trim()).map(k=>
+      '<p><strong>'+sections[k]+'</strong> '+clip(m[k],250)+'</p>').join('')
+    const changes=[]
+    if(c.newResults)changes.push(count(c.newResults,'new result'))
+    if(c.newDiscussions)changes.push(count(c.newDiscussions,'new discussion'))
+    let html=saved?'<p class="coordPartial quiet">'+(changes.length?
+      changes.join(' and ')+' since this brief.':'Shared notes have changed since this brief.')+'</p>':''
+    if(!saved&&rooms.length)html+='<p class="quiet">'+count(c.completed,'result')+' in '+count(rooms.length,'research thread')+'</p>'
+    if(notes)html+='<div class="coordNotes">'+notes+'</div>'
+    const changed=new Set(c.activity.filter(a=>a.sinceBrief).map(a=>a.point))
+    const recent=rooms.filter(t=>!saved||changed.has(t.point)).slice(0,saved?1:3)
+    for(const t of recent){
+      html+='<button class="coordResult" data-origin="'+t.room+'" data-point="'+t.point+'">'+
+        '<span class="bar">'+tag(t.author)+'<strong class="grow">'+esc(t.title)+'</strong>'+ico('open')+'</span>'+
+        '<span><b>'+esc(owner(t))+'</b> · '+clip(t.question,116)+'</span>'+
+        '<span class="resultExcerpt">'+clip(t.reply,180)+'</span></button>'
+    }
+    if(rooms.length>recent.length&&!saved)html+='<button class="link" data-do="memory">See all '+rooms.length+' threads in project memory '+ico('open')+'</button>'
+    if(!saved&&!rooms.length&&!notes&&!c.discussions)html+='<p>Ask the coordinator about your project, or start a research thread. The team’s results will appear here.</p>'+
+      '<button class="link" data-room="'+c.project+'">Open first thread '+ico('open')+'</button>'
+    if(c.newDiscussions||(!saved&&c.discussions)){
+      const last=c.chat.findLast(e=>e.status==='done')
+      if(last){
+        const reply=document.createElement('div')
+        reply.innerHTML=window.renderResearchReply(last.reply)
+        // Keep heading and paragraph boundaries in the plain-text excerpt.
+        for(const el of reply.querySelectorAll('p,li,h1,h2,h3,h4,br'))el.after(' ')
+        html+='<button class="coordResult" data-discussion="'+last.number+'">'+
+          '<span class="bar">'+tag(last.actor)+'<strong class="grow">Latest discussion · '+esc(author(last))+'</strong>'+ico('down')+'</span>'+
+          '<span>'+clip(last.question,120)+'</span><span class="resultExcerpt">'+clip(reply.textContent,180)+'</span></button>'
+      }
+    }
+    return html
+  }
   function showBrief(c){
     const section=q('.coordBrief')
-    const key=JSON.stringify([c.project,c.completed,c.brief,c.previousBrief])
+    const key=JSON.stringify([c.project,c.shared,c.completed,c.discussions,c.memory?.revision,c.brief,c.previousBrief])
     if(section.key===key)return
     section.key=key
-    const latest=c.brief,saved=latest?.status==='done'?latest:c.previousBrief
-    const subject='<h3 class="grow">Shared brief</h3>'
-    const generate=c.completed&&!running(latest)&&(!saved||saved.stale||latest?.status!=='done')
-    const button=generate?'<button class="coordMake" data-do="brief">'+(saved?'Update brief':'Generate brief')+'</button>':''
-    let html='<div class="bar">'+subject+button+'</div>'+feedback(latest,'Preparing the project brief')
-    if(saved){
-      const line=esc(name(saved.actor))+' · '+stamp(saved)+fee(saved)
-      html+='<p class="quiet">'+line+'</p>'
-      if(saved.stale&&!running(latest)){
-        const update=c.newResults?c.newResults+' new result'+(c.newResults===1?'':'s')+' since this brief. See Project activity.':
-          'Shared notes have changed since this brief.'
-        html+='<p class="coordPartial quiet">'+update+'</p>'
-      }
-      html+=cite(saved)
-    }else if(!c.completed){
-      html+='<p>Open your first research thread. After the first answer, everyone in this project can review progress here.</p>'+
-        '<button class="link" data-room="'+c.project+'">Open first thread '+ico('open')+'</button>'
-    }else if(!running(latest)){
-      html+='<p>See what the team asked, what Codex found and what is still open. Everyone can read the saved brief.</p>'
-    }
-    if(generate)html+='<div class="quiet briefCost">'+esc(costs())+'</div>'
-    section.innerHTML=html
-  }
-  function showMessages(c){
-    const list=q('.coordMessages')
-    if(!c.chat.length){
-      markup(list,c.completed?'<button class="coordSuggest" data-do="suggest">Which results should I look at first? '+ico('up')+'</button>':'')
+    if(c.shared!==true){
+      section.innerHTML='<p>Update the Roundtable server to 1.4 or later, then refresh to open the shared coordinator.</p>'
       return
     }
-    const closeToEnd=reader.scrollHeight-reader.scrollTop-reader.clientHeight<70
-    // Leave rendered answers and text selections intact on progress updates.
-    if(list.rendered!==null){list.replaceChildren();list.rendered=null}
-    const keep=new Set()
-    for(const entry of c.chat){
-      const key=JSON.stringify(entry)
-      let row=list.children[keep.size]
-      if(row?.dataset.entry!==entry.id){
-        row=document.createElement('article')
-        row.dataset.entry=entry.id
-        list.insertBefore(row,list.children[keep.size]||null)
-      }
-      keep.add(row)
-      if(row.key===key)continue
-      row.key=key
-      let html='<div class="userRow"><div class="userStack"><div class="prompt">'+esc(entry.question)+'</div></div></div>'
-      html+='<div class="reply"><div class="reply-title">'+ico('model')+'Coordinator · '+stamp(entry)+
-        (running(entry)?'':fee(entry))+'</div>'+feedback(entry,'Checking project records')
-      if(entry.status==='done'){
-        html+=cite(entry)
-        html+='<button class="coordPlan link" data-do="plan">'+ico('new')+
-          (entry.task?'Start research':'Delegate from here')+'</button>'
-      }else if(!running(entry))html+='<button class="link" data-do="retryCoord">Edit question</button>'
-      row.innerHTML=html+'</div>'
+    const latest=c.brief,saved=latest?.status==='done'?latest:c.previousBrief
+    const available=c.completed||c.discussions||keys.some(k=>c.memory[k]?.trim())
+    const generate=available&&!running(latest)&&(!saved||saved.stale||latest?.status!=='done')
+    const button=generate?'<button class="coordMake" data-do="brief">'+(saved?'Update brief':'Generate brief')+'</button>':''
+    let html='<div class="bar"><h3 class="grow">'+(saved?'Shared brief':'Project overview')+'</h3>'+button+'</div>'+
+      feedback(latest,'Preparing the project brief')
+    if(!saved||saved.stale)html+=overview(c,saved)
+    if(saved){
+      html+='<p class="quiet">Requested by '+esc(author(saved))+' · '+stamp(saved)+fee(saved)+'</p>'+cite(saved)
+    }else if(generate){
+      html+='<p class="quiet briefCost">Generate a shared brief of findings, decisions and open questions. '+esc(costs())+'</p>'
     }
-    for(const row of [...list.children])if(!keep.has(row))row.remove()
-    if(scrollToReply||closeToEnd)reader.scrollTop=reader.scrollHeight
-    scrollToReply=false
+    section.innerHTML=html
   }
+  function author(entry){
+    const label=entry.author||name(entry.actor)
+    const collision=!current().names[entry.actor]||Object.values(current().names).filter(n=>n===label).length>1
+    return label+(collision&&entry.speaker?' · '+entry.speaker:'')+(entry.actor===current().actor?' (you)':'')
+  }
+  function renderRow(row,entry){
+    const label=author(entry)
+    const key=JSON.stringify([entry,label])
+    if(row.key===key)return
+    row.key=key
+    const mine=entry.actor===current().actor
+    const number=entry.number?'Discussion '+entry.number:''
+    row.className=mine?'':'coordPeer'
+    let html='<div class="userRow"><div class="userStack">'+
+      '<div class="by">'+tag(entry.actor)+'<strong>'+esc(label)+'</strong><time>'+stamp(entry)+'</time></div>'+
+      '<div class="prompt">'+esc(entry.question)+'</div></div></div>'+
+      '<div class="reply"><div class="reply-title">'+ico('model')+'Coordinator'+
+      '<span class="quiet">'+number+(running(entry)?'':fee(entry))+'</span></div>'+
+      feedback(entry,'Checking project records')
+    if(entry.status==='done'){
+      html+=cite(entry)
+      html+='<button class="coordPlan link" data-do="plan">'+ico('new')+(entry.task?'Start research':'Delegate from here')+'</button>'
+    }else if(!running(entry)&&mine)html+='<button class="link" data-do="retryCoord">Edit question</button>'
+    row.innerHTML=html+'</div>'
+  }
+  function showMessages(){
+    const list=q('.coordMessages')
+    if(!conversation.length){
+      markup(list,data().shared===true?'<button class="coordSuggest" data-do="suggest">'+
+        (data().completed?'Which results should I look at first?':'What should I know about this project?')+' '+ico('up')+'</button>':'')
+      return
+    }
+    // Keep rendered answers and selections intact on progress and presence updates.
+    if(list.rendered!=null){list.replaceChildren();list.rendered=null}
+    const rows=new Map([...list.children].map(row=>[row.dataset.entry,row]))
+    for(const [i,entry] of conversation.entries()){
+      const row=rows.get(entry.id)||document.createElement('article')
+      row.dataset.entry=entry.id
+      if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null)
+      rows.delete(entry.id)
+      renderRow(row,entry)
+    }
+    for(const row of rows.values())row.remove()
+  }
+  function syncMessages(c){
+    // Keep already loaded pages as the newest window slides forward.
+    const chat=c.shared===true?c.chat:[]
+    const at=conversation.findIndex(e=>e.id===chat[0]?.id)
+    if(at>0&&c.hasEarlier)conversation=conversation.slice(0,at).concat(chat)
+    else{
+      conversation=chat
+      older.hidden=!chat.length||!c.hasEarlier
+    }
+    showMessages()
+  }
+  const atEnd=()=>reader.scrollHeight-reader.scrollTop-reader.clientHeight<50
+  function updateJump(){
+    const bar=q('.coordJump')
+    bar.hidden=!conversation.length||reader.scrollHeight<=reader.clientHeight+bar.offsetHeight+55
+    if(!bar.hidden){
+      const b=bar.firstElementChild
+      b.dataset.target=atEnd()?'top':'last'
+      setText(b,atEnd()?'↑  Project overview':'↓  Latest message')
+    }
+  }
+  reader.addEventListener('scroll',updateJump)
+  new ResizeObserver(updateJump).observe(reader)
+
+  let historyEpoch=0,archiveBefore
+  async function historyPage(personal){
+    const button=personal?q('[data-do=olderArchive]'):older
+    const epoch=historyEpoch
+    const query=new URLSearchParams({project})
+    const before=personal?archiveBefore:conversation[0]?.id
+    if(before)query.set('before',before)
+    if(personal)query.set('archive','1')
+    button.disabled=true
+    if(personal)q('.archiveDialog .problem').hidden=true
+    try{
+      const {entries,hasEarlier}=await api('project-history?'+query)
+      if(epoch!==historyEpoch||project!==data().project||data().shared!==true)return
+      if(!personal&&before!==conversation[0]?.id)return
+      button.hidden=!hasEarlier
+      if(personal){
+        // This detached archive has no reply, task or citation actions.
+        if(!before)archiveList.replaceChildren()
+        archiveBefore=entries[0]?.id
+        archiveList.insertAdjacentHTML('afterbegin',entries.map(e=>
+          '<article><div class="quiet">'+stamp(e)+'</div><p class="prompt">'+esc(e.question)+'</p>'+
+          '<div class="markdown">'+(e.reply?window.renderResearchReply(e.reply):esc(e.status))+'</div></article>').join(''))
+        if(!archiveList.childElementCount)setText(archiveList,'No archived questions.')
+      }else{
+        const first=q('.coordMessages article')
+        const y=first?.getBoundingClientRect().top
+        conversation=entries.concat(conversation)
+        showMessages()
+        polish()
+        if(first)reader.scrollTop+=first.getBoundingClientRect().top-y
+        updateJump()
+      }
+    }catch(error){
+      if(epoch!==historyEpoch)return
+      button.hidden=false
+      if(personal&&!before)archiveList.replaceChildren()
+      handle(error)
+    }finally{button.disabled=false}
+  }
+  archive.addEventListener('close',()=>{
+    historyEpoch++
+    archiveBefore=null
+    archiveList.replaceChildren()
+  })
+  q('[data-do=olderArchive]').addEventListener('click',()=>historyPage(true))
   function activity(){
     const c=data()
     const rooms=threads()
@@ -315,7 +440,14 @@ window.setupProjectCoordinator=function({
   function render(reset){
     const c=data()
     const opening=project!==c.project||reset
+    const follow=!opening&&atEnd()&&reader.scrollTop>0
+    const last=conversation.at(-1)?.id
     if(opening){
+      historyEpoch++
+      if(archive.open)archive.close()
+      if(reference.open)reference.close()
+      conversation=[]
+      scrollToReply=false
       project=c.project
       field.value=draft().body
       who.value=''
@@ -328,11 +460,18 @@ window.setupProjectCoordinator=function({
     if(thread)setText(q('.coordFocus span'),thread.title)
     showMemory(c)
     showBrief(c)
-    showMessages(c)
-    if(opening)reader.scrollTop=0
+    q('[data-do=archive]').hidden=c.shared!==true||!c.archiveCount
+    if(c.shared!==true&&archive.open)archive.close()
+    syncMessages(c)
     activity()
     setText(q('.coordCost'),costs())
     polish()
+    if(opening)reader.scrollTop=0
+    else if(follow||(scrollToReply&&last!==conversation.at(-1)?.id)){
+      reader.scrollTop=reader.scrollHeight
+      scrollToReply=false
+    }
+    updateJump()
   }
   function controls(value=ready){
     ready=value
@@ -342,17 +481,18 @@ window.setupProjectCoordinator=function({
     const runningCount=current().rooms.filter(r=>r.busy).length+c.running
     const busy=p.maxParallel>0&&runningCount>=p.maxParallel
     const blocked=p.paused||p.reached||p.reserveBlocked||busy
-    const active=c.chat.some(running)
-    field.disabled=!ready
+    const active=c.chat.find(running)
+    const waiting=active||running(c.brief)||pending.has('coordinator'+project)
+    field.disabled=c.shared!==true
     const hint=q('.coordWait')
     const reason=p.reserveBlocked?'Insufficient lab budget for another run.':
-      busy&&!active&&!running(c.brief)?'Waiting for a lab run to finish.':
-      !c.completed&&field.value.trim()?'The coordinator needs one completed exchange. Delegate a task to start research.':''
+      waiting?(active?'Replying to '+author(active):running(c.brief)?'Preparing the brief':'Sending')+'. You can keep drafting.':
+      busy?'Waiting for a lab run to finish.':''
     hint.hidden=!reason
     setText(hint,reason)
-    q('[data-do="coordinate"]').disabled=!ready||blocked||!c.completed||active||pending.has('ask'+project)||!field.value.trim()
+    q('[data-do="coordinate"]').disabled=!ready||field.disabled||blocked||waiting||!field.value.trim()
     const brief=q('[data-do="brief"]')
-    if(brief)brief.disabled=!ready||blocked||pending.has('brief'+project)
+    if(brief)brief.disabled=!ready||blocked||waiting
     const wait=q('.taskWait')
     wait.hidden=ready&&!blocked
     if(!wait.hidden)setText(wait,!ready?'Waiting for connection.':p.paused?'New runs are paused.':
@@ -361,18 +501,22 @@ window.setupProjectCoordinator=function({
   }
   async function request(isBrief){
     const d=draft(),question=d.body
-    const lock=(isBrief?'brief':'ask')+project
-    if(pending.has(lock))return
-    const cmd=isBrief?{kind:'brief',project}:{kind:'coordinate',project,body:question,...(d.room?{room:d.room}:{})}
+    const lock='coordinator'+project
+    if(data().shared!==true||pending.has(lock))return
+    const cmd=isBrief?{kind:'brief',project}:{kind:'projectAsk',project,body:question,...(d.room?{room:d.room}:{})}
     pending.add(lock)
     controls()
-    if(!isBrief)scrollToReply=true
+    if(isBrief)reader.scrollTop=0
+    else scrollToReply=true
     try{
       await action(cmd)
       if(!isBrief&&d.body===question){
         d.body=''
         if(cmd.project===project)field.value=''
       }
+    }catch(error){
+      if(cmd.project===project)scrollToReply=false
+      throw error
     }finally{
       pending.delete(lock)
       refreshControls()
@@ -395,7 +539,7 @@ window.setupProjectCoordinator=function({
     title.value=''
     task.value=entry?entry.task||'':field.value
     const c=data()
-    const earlier=entry?c.chat.slice(0,c.chat.indexOf(entry)):c.chat
+    const earlier=entry?conversation.slice(0,conversation.indexOf(entry)):conversation
     const prior=earlier.findLast(e=>e.status==='done')||(c.brief?.status==='done'?c.brief:c.previousBrief)
     sources=idsFor(entry||prior)
     const previous=firstCitation(prior)
@@ -407,7 +551,7 @@ window.setupProjectCoordinator=function({
     }
     source.replaceChildren(new Option('Fresh thread',''),...sources.map((s,i)=>new Option(refLabel(s),String(i+1))))
     // An explicit reference beats the focused thread. Follow-up experiments
-    // can also pick up the preceding answer's citation, never the private chat.
+    // can also pick up the preceding shared answer's citation.
     const ref=entry?.task?.match(/\[(\d+)\]/)
     const preferred=firstCitation(entry)||(ref&&prior?.sources[Number(ref[1])-1])||
       sources.find(s=>s.room===draft().room)||(entry?.task&&previous)
@@ -444,7 +588,21 @@ window.setupProjectCoordinator=function({
     const button=event.target.closest('button')
     if(!button||button.disabled)return
     const cmd=button.dataset.do
+    if(button.dataset.reference){
+      const number=Number(button.dataset.reference),epoch=historyEpoch
+      const entry=conversation.find(e=>e.number===number)||
+        await api('project-discussion?'+new URLSearchParams({project,number}))
+      if(epoch!==historyEpoch||page.hidden||project!==data().project||entry.number!==number||reference.open)return
+      setText(q('#discussion-heading'),'Discussion '+number)
+      const body=q('.discussionSource')
+      body.innerHTML='<div class="quiet">'+esc(author(entry))+' · '+stamp(entry)+'</div>'+
+        '<div class="prompt">'+esc(entry.question)+'</div><strong>Coordinator</strong>'+cite(entry,false)
+      reference.showModal()
+      body.scrollTop=0
+      polish()
+    }
     if(button.dataset.origin){
+      if(reference.open)reference.close()
       const sourceId=button.dataset.origin
       if(threads().some(t=>t.id===sourceId))open(sourceId,button.dataset.point)
     }
@@ -460,17 +618,31 @@ window.setupProjectCoordinator=function({
     }
     if(cmd==='brief')await request(true)
     if(cmd==='coordinate')await request(false)
+    if(button.dataset.discussion){
+      const i=conversation.findIndex(e=>e.number===Number(button.dataset.discussion))
+      const row=q('.coordMessages').children[i]
+      if(row){row.tabIndex=-1;focus(row);row.scrollIntoView({block:'start'})}
+    }
+    if(cmd==='jumpCoord')reader.scrollTop=button.dataset.target==='top'?0:reader.scrollHeight
+    if(cmd==='olderChat')await historyPage(false)
+    if(cmd==='archive'){
+      q('[data-do=olderArchive]').hidden=true
+      setText(archiveList,'Loading earlier questions…')
+      archive.showModal()
+      await historyPage(true)
+    }
     if(cmd==='delegate')delegate()
     if(cmd==='clearFocus'){draft().room=null;render(false);focus(field)}
-    const entry=data().chat.find(e=>e.id===button.closest('[data-entry]')?.dataset.entry)
+    const entry=conversation.find(e=>e.id===button.closest('[data-entry]')?.dataset.entry)
     if(cmd==='plan'&&entry)delegate(entry)
     if(cmd==='retryCoord'||cmd==='suggest'){
-      if(!field.value)field.value=draft().body=entry?.question||'Which results should I look at first?'
+      if(!field.value)field.value=draft().body=entry?.question||button.textContent.trim()
       controls()
       focus(field)
     }
   }
   page.addEventListener('click',e=>click(e).catch(handle))
+  reference.addEventListener('click',e=>click(e).catch(handle))
   who.addEventListener('change',()=>{activity();q('.activityRows').scrollTop=0})
   field.addEventListener('input',()=>{draft().body=field.value;controls()})
   field.addEventListener('keydown',e=>{

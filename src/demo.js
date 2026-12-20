@@ -798,7 +798,7 @@ function roster(){
   polish()
 }
 const coordinator=window.setupProjectCoordinator({
-  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,download,
+  q,esc,ico,focus,tag,polish,markup,setText,name,time,modelName,handle,action,api,download,
   current:()=>state,
   open:(id,point)=>select(id,point),
   refreshControls:()=>controls()
@@ -888,10 +888,7 @@ async function sync(){
         google=!!mode.google
         if(google)restoreView(mode.signedIn)
         if(google&&!mode.signedIn)return signIn()
-        if(!google&&!paired){
-          setText(q('.coordPersonal p'),'Anyone using this demo profile can see its questions. They stay out of the shared brief and research threads.')
-          setText(q('.coordPrivacy'),'Demo profile')
-        }
+        if(!google&&!paired)setText(q('.archiveScope'),'Anyone using this demo profile can read these earlier questions. They stay out of the shared conversation, briefs and project memory.')
         q('.addMember').hidden=paired||google
         q('[data-do=logout]').hidden=!google
         if(mode.mode!=='demo-only'){

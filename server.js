@@ -282,6 +282,14 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
         return json(res,200,{models,model:p.model,reasoningEffort:p.reasoningEffort??models[0]?.defaultEffort,
           preview:p.model==='demo-only',...(p.persistent?{persistent:true,tools:true}:{})})
       }
+      if(get&&route==='/api/project-discussion'){
+        const params=url.searchParams
+        return json(res,200,workspace.projects.discussion(actor,params.get('project'),Number(params.get('number'))))
+      }
+      if(get&&route==='/api/project-history'){
+        const params=url.searchParams
+        return json(res,200,workspace.projects.page(actor,params.get('project'),params.get('before'),params.get('archive')==='1'))
+      }
       if(get&&route==='/api/state'){
         const selected=url.searchParams.get('room')??undefined
         watch(actor,url.searchParams.get('view'),selected,url.searchParams.get('coordinator')==='1')

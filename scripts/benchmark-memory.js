@@ -5,8 +5,21 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { runInNewContext } = require('node:vm')
-const { Workspace } = require('../src/workspace')
-const { coordinatorReadTool, coordinatorReadGuidance } = require('../src/codex-provider')
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs')
+const { join } = require('node:path')
+const { tmpdir } = require('node:os')
+
+// Compare the two published versions even on a newer checkout. The shared
+// Coordinator has a different prompt and cannot reproduce the 1.3 results.
+const version = '01306a9671c759831ec11ad26da9613fb9a3db35:src'
+const directory = mkdtempSync(join(tmpdir(), 'roundtable-memory-'))
+process.on('exit', () => rmSync(directory, {recursive:true, force:true}))
+const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {cwd:__dirname, encoding:'utf8'})
+for (const name of git('ls-tree', '--full-tree', '--name-only', version).split('\n')) {
+  if (/^[a-z0-9-]+\.js$/.test(name)) writeFileSync(join(directory, name), git('show', version + '/' + name))
+}
+const { Workspace } = require(join(directory, 'workspace.js'))
+const { coordinatorReadTool, coordinatorReadGuidance } = require(join(directory, 'codex-provider.js'))
 
 function baseline() {
   const commit = '91303b94e47d4e3ae0a1283cbfcc08d620291973'
@@ -151,7 +164,7 @@ function report(rows) {
       sources: row['v1.3'].references, threads: row['v1.3'].coverage,
       oldRank: row['v1.2'].rank || '-', newRank: row['v1.3'].rank || '-' }
   })
-  console.log('Coordinator prompt tokens, o200k_base. Compare 1.2 and this checkout.')
+  console.log('Coordinator prompt tokens, o200k_base. Compare 1.2 and 1.3.')
   console.table(table)
   console.log('Optional tool estimate in withTool', { descriptor, instructionDelta: guidance - replaced, overhead })
   console.log('One read of condition 37 in network 13 adds', read, 'tokens of JSON result alone.')
