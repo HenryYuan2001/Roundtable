@@ -103,6 +103,7 @@ function importRequest(cmd){
 // are stored here. The server never sends the discussion log to the provider.
 class Workspace {
   #projects
+  unavailableCoordinators=new Set()
   constructor(filename, changed, provider=demo, limitUsd=null, realm='local',roster=members,fileSecrets=[]) {
     if(limitUsd!==null&&(!Number.isFinite(limitUsd)||limitUsd<=0))throw new Error('Invalid project limit')
     if(provider.requiresBudget&&limitUsd===null)throw new Error('A project limit is required')
@@ -483,6 +484,11 @@ class Workspace {
       return {id,replay:true}
     }
     const key=delegate?id:channel(project)
+    const saved=delegate?null:this.projects.native(project)
+    if(!delegate&&(!saved||this.projects.blocked(project))){
+      if(!saved){this.unavailableCoordinators.add(project);this.changed()}
+      refuse('Coordinator offline. Ask the lab operator to check permissions and saved session state.',503)
+    }
     this.checkRun(key)
     const choice=selection(this.provider,cmd,false)
     const question=body.trim()
@@ -508,7 +514,8 @@ class Workspace {
         const {overview,decisions,questions}=this.projects.notes(project)
         if(!(overview||decisions||questions))refuse('Add project notes, discussion or a research result first.')
       }
-      coordinator=this.projects.context(group,actor,question,room)
+      coordinator=this.projects.context(group,actor,question,room,!!(this.provider.persistent&&saved.sessionId))
+      coordinator.saved=saved
       const {sources,completed,partial,task}=coordinator
       this.transaction(()=>{
         receipt()
@@ -686,13 +693,11 @@ class Workspace {
     }
     try{
       if(run.coordinator){
-        const {prompt,demoReply,project,readExchange,searchProject,sources}=run.coordinator
-        const saved=this.projects.native(project)
+        const {prompt,demoReply,project,readExchange,searchProject,sources,saved}=run.coordinator
         const input={prompt,onUsage,onProgress,signal,readExchange,searchProject}
         const native=this.provider.reply!==demo.reply&&typeof this.provider.projectTurn==='function'
         const result=this.provider.reply===demo.reply?{reply:demoReply}:
-          native ? await this.provider.projectTurn({...input,...saved,threadId:room,
-            recoveryHistory:()=>this.projects.recovery(project)}) : await this.provider.coordinate(input)
+          native ? await this.provider.projectTurn({...input,...saved,threadId:room}) : await this.provider.coordinate(input)
         if(!active())return
         signal.throwIfAborted()
         const reply=result?.reply
@@ -700,14 +705,14 @@ class Workspace {
         this.transaction(()=>{
           if(native){
             const {sessionId,nativeBase,recovered}=result
-            if(saved.sessionId&&((saved.sessionId!==sessionId)!==(recovered===true)))
+            if((recovered&&this.provider.persistent)||saved.sessionId&&((saved.sessionId!==sessionId)!==(recovered===true)))
               throw new Error('Unexpected coordinator session change')
             const base=checkpoint(nativeBase,sessionId,recovered?null:saved.nativeBase)
             if(base.family!==createHash('sha256').update(room).digest('hex')||
                base.turnId===saved.nativeBase?.turnId)throw new Error('Invalid project checkpoint')
             this.run(`INSERT INTO coordinator_sessions VALUES(?,?,?)
               ON CONFLICT(project) DO UPDATE SET session=excluded.session,base=excluded.base`,
-              project,sessionId,JSON.stringify(base))
+              project,sessionId,JSON.stringify({...base,storage:this.provider.persistent?'native':'ephemeral'}))
           }
           // A native search can append evidence. Freeze the source map with
           // its answer, even if other research finishes during the turn.
@@ -763,13 +768,19 @@ class Workspace {
         }
         this.run("UPDATE messages SET status='done',reply=? WHERE id=?",answer.reply,id)
       })
-    }catch{
+    }catch(error){
       if(active()){
         // A successful native turn may still fail validation or commit.
         // Never reuse context that advanced beyond the public transcript.
         if(run.coordinator)this.provider.discardProject?.(room)
         this.run('UPDATE messages SET status=? WHERE id=?',signal.aborted?'stopped':'failed',id)
-        if(this.provider.requiresBudget)this.pause(true)
+        // A rejected preflight never sends a model request. Other failures
+        // still need a billing review before the lab can continue.
+        const preflight=run.coordinator&&!signal.aborted&&this.baselines.get(room)===from
+        if(preflight&&error?.code==='COORDINATOR_UNVERIFIED')this.coordinatorBlocked=true
+        else if(preflight&&error?.code==='COORDINATOR_SESSION_UNAVAILABLE')
+          this.unavailableCoordinators.add(run.coordinator.project)
+        else if(this.provider.requiresBudget)this.pause(true)
       }
     }finally{
       clearTimeout(run.timer)

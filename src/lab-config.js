@@ -73,10 +73,10 @@ function processRoot(env, persistent) {
     const info = fs.lstatSync(root)
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error()
     for (const name of fs.readdirSync(root)) {
-      if (!persistent || name !== 'studies') throw new Error()
-      const studies = fs.lstatSync(path.join(root,name))
-      if (!studies.isDirectory() || studies.isSymbolicLink() ||
-          (process.platform !== 'win32' && (studies.uid !== process.getuid() || (studies.mode & 0o077)))) throw new Error()
+      if (!persistent || !['studies','coordinators'].includes(name)) throw new Error()
+      const entry = fs.lstatSync(path.join(root,name))
+      if (!entry.isDirectory() || entry.isSymbolicLink() ||
+          (process.platform !== 'win32' && (entry.uid !== process.getuid() || (entry.mode & 0o077)))) throw new Error()
     }
     // Windows access is governed by the host account's directory ACL.
     if (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))) {
@@ -90,7 +90,7 @@ function processRoot(env, persistent) {
     }
     return real
   } catch {
-    throw new Error('TEAM_CODEX_ROOT must be private, writable and empty except for persistent studies')
+    throw new Error('TEAM_CODEX_ROOT must be private, writable and empty except for persistent studies and coordinators')
   }
 }
 

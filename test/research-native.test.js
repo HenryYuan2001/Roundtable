@@ -11,12 +11,12 @@ const {createLiveProvider}=require('../src/lab-config')
 const {coordinatorReadTool}=require('../src/codex-provider')
 
 const binary=process.env.TEAM_CODEX_TEST_CLI && fs.realpathSync.native(process.env.TEAM_CODEX_TEST_CLI)
-test('native research executor isolates Python, resumes, searches and forks',
- {timeout:120000,skip:!binary || process.platform!=='linux'},async t=>{
+test('native Codex retains the read-only project coordinator and isolates research, search and forks',
+ {timeout:180000,skip:!binary || process.platform!=='linux'},async t=>{
  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'test-research-'))
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
  const fake='offline-credential-test-unique-4141919'
- let seq=0,searches=0,failure
+ let seq=0,searches=0,failure,checkingProject=false
  const queue=[]
  let reviewing=false,waited=false,reviewed=false,ranCheck=false
 function output(request,res){
@@ -44,6 +44,7 @@ PY`)
    if(!answer)throw Error('Unexpected model call')
    if(answer.name==='spawn_agent')reviewing=true
  }
+ if (checkingProject) scoped(JSON.stringify(request.input),request.tools)
  if (answer.check) answer.check(JSON.stringify(request.input),request.tools)
  const inputTokens=answer.inputTokens??100+i
  const usage={input_tokens:inputTokens,input_tokens_details:{cached_tokens:0},output_tokens:10+i,output_tokens_details:{reasoning_tokens:0},total_tokens:inputTokens+10+i}
@@ -113,9 +114,24 @@ t.after(()=>{server.closeAllConnections();server.close()})
 const origin='http://127.0.0.1:'+server.address().port
 const spawn=cp.spawn
 const scratch=[]
+const coordinatorHomes=[]
+let simulateDrift=true,driftChecks=0
 t.mock.method(cp,'spawn',(bin,args,opts)=>{
   assert.ok(!JSON.stringify({args,env:opts.env}).includes(fake))
   if(bin===binary){
+    if(args[0]!=='app-server')return spawn(bin,args,opts)
+    // The upgrade check has its own offline endpoint. Simulate an added
+    // tool on the first check without changing the installed Codex bundle.
+    const target=args.find(a=>a.startsWith('openai_base_url='))
+    if(target){
+      assert.match(target,/^openai_base_url="http:\/\/127\.0\.0\.1:/)
+      if(simulateDrift){
+        args.push('-c','features.goals=true')
+        driftChecks++
+      }
+      return spawn(bin,args,opts)
+    }
+    if(opts.env.CODEX_EXEC_SERVER_URL==='none')coordinatorHomes.push(opts.env.CODEX_HOME)
     args.push('-c','openai_base_url="'+origin+'/v1"','-c','chatgpt_base_url="'+origin+'/chatgpt"')
     Object.assign(opts.env,{OPENAI_BASE_URL:origin+'/v1',HTTP_PROXY:origin,HTTPS_PROXY:origin,
         ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost'})
@@ -145,6 +161,16 @@ async function ask(options={}) {
   try { return await provider.reply({...common,...options}) }
   finally { if(failure)throw failure }
 }
+// No live worker or research prompt can reach the lab model until all
+// read-only checks pass. A failed verification must not poison later checks.
+await assert.rejects(provider.projectTurn({threadId:'coordinator:drift',prompt:'Keep this local.',
+  onUsage:()=>{},readExchange:()=>({}),searchProject:()=>({})}),{code:'COORDINATOR_UNVERIFIED'})
+assert.ok(driftChecks>0)
+assert.deepEqual(coordinatorHomes,[])
+assert.equal(seq,0)
+simulateDrift=false
+assert.equal(await provider.verifyCoordinator(),true)
+assert.equal(seq,0)
 assert.equal(await provider.verifyCatalog(),true)
 queue.push(command(`python3 - <<'PY'
 from pathlib import Path
@@ -262,17 +288,17 @@ function scoped(txt,tools) {
   assert.doesNotMatch(txt,/private-follow-up|source-page-|analysis-completed|result\.txt/)
 }
 async function project(p,checkpoint,prompt,options) {
+  checkingProject=true
   try{return await p.projectTurn({...shared,...checkpoint,prompt,...options})}
-  finally{if(failure)throw failure}
+  finally{checkingProject=false;if(failure)throw failure}
 }
-queue.push({text:'First shared reply.',check:scoped})
+queue.push({text:'First shared reply.'})
 const amy=await project(live,null,'Amy, Member 1, first-shared-question',{
   readExchange:()=>({part:'stale-page'}),searchProject:()=>({research:[]})
 })
-assert.equal(amy.recovered,false)
 const prior=seq
-queue.push({name:'search_project',namespace:'functions',args:{query:'target'},check:(txt,tools)=>{
-  scoped(txt,tools)
+const search={name:'search_project',namespace:'functions',args:{query:'target'}}
+queue.push({...search,check:txt=>{
   assert.match(txt,/Amy, Member 1, first-shared-question/)
   assert.match(txt,/First shared reply/)
   assert.match(txt,/Ben, Member 2/)
@@ -282,46 +308,50 @@ queue.push({name:'search_project',namespace:'functions',args:{query:'target'},ch
 {text:'Second shared reply [1].',inputTokens:5000000,check:txt=>assert.match(txt,/shared-page/)})
 const ben=await project(live,amy,'Ben, Member 2, second-shared-question')
 assert.equal(ben.sessionId,amy.sessionId)
-assert.equal(ben.recovered,false)
 assert.deepEqual(costs.at(-1),{inputTokens:5000203+prior*2,cachedInputTokens:0,outputTokens:36+prior*3})
 assert.equal(ben.nativeBase.inputTokens,amy.nativeBase.inputTokens+costs.at(-1).inputTokens)
-queue.push({compact:true,check:(txt,tools)=>{
-  scoped(txt,tools)
+queue.push({compact:true,check:txt=>{
   assert.equal(JSON.parse(txt).at(-1).type,'compaction_trigger')
-}}, {text:'Newcomer brief.',check:(txt,tools)=>{
-  scoped(txt,tools)
+}}, {text:'Newcomer brief.',check:txt=>{
   assert.match(txt,/mock-compaction-item/)
   assert.match(txt,/brief-for-newcomer/)
 }})
 const brief=await project(live,ben,'brief-for-newcomer')
 assert.equal(brief.sessionId,amy.sessionId)
-assert.ok(updates.includes('Compacting the shared Coordinator conversation'))
+assert.ok(updates.some(p=>p.startsWith('Compacting')))
 // The native service reports thread totals. Charge the observed delta,
 // never the previous turn's usage or an estimate of hidden service calls.
 assert.equal(costs.at(-1).inputTokens,brief.nativeBase.inputTokens-ben.nativeBase.inputTokens)
-live.close()
-queue.push({text:'Recovered.',check:(txt,tools)=>{
-  scoped(txt,tools)
-  assert.match(txt,/Amy.*Member 1.*first-shared-question/)
-  assert.match(txt,/First shared reply/)
-  assert.match(txt,/Ben.*Member 2.*second-shared-question/)
-  assert.match(txt,/Second shared reply/)
-  assert.doesNotMatch(txt,/shared-hit|shared-page|mock-compaction-item|brief-for-newcomer/)
-}})
-const restored=await project(provider,brief,'After restart',{recoveryHistory:()=>[
-  {number:1,author:'Amy',speaker:'Member 1',question:'first-shared-question',reply:amy.reply},
-  {number:2,author:'Ben',speaker:'Member 2',question:'second-shared-question',reply:ben.reply}
-]})
-assert.equal(restored.recovered,true)
-assert.notEqual(restored.sessionId,brief.sessionId)
-assert.deepEqual(costs.at(-1),{inputTokens:100+seq,cachedInputTokens:0,outputTokens:10+seq})
-assert.equal(restored.nativeBase.inputTokens,costs.at(-1).inputTokens)
+assert.equal(coordinatorHomes.length,1)
+await live.close()
+// Reopen the native rollout from disk with only its ID and checkpoint.
+// A text replay would lose the native compaction item. Tool callbacks
+// must be rebound to the new request and billing must start at the checkpoint.
+const fresh=createLiveProvider(settings)
+t.after(()=>fresh.close())
+queue.push({...search,check:txt=>{
+  assert.match(txt,/mock-compaction-item/)
+  assert.match(txt,/brief-for-newcomer/)
+  assert.match(txt,/Newcomer brief/)
+  assert.match(txt,/After restart/)
+}}, {...read,args:{index:1},check:txt=>assert.match(txt,/new-search-result/)},
+{text:'Resumed.',check:txt=>assert.match(txt,/new-exchange-page/)})
+const restored=await project(fresh,{sessionId:brief.sessionId,nativeBase:brief.nativeBase},'After restart',{
+  searchProject:()=>({research:[{index:1,reply:'new-search-result'}]}),
+  readExchange:()=>({part:'new-exchange-page'})
+})
+assert.equal(restored.sessionId,brief.sessionId)
+assert.notEqual(restored.nativeBase.turnId,brief.nativeBase.turnId)
+assert.equal(restored.reply,'Resumed.')
+assert.deepEqual(coordinatorHomes,[coordinatorHomes[0],coordinatorHomes[0]])
+assert.deepEqual(costs.at(-1),{inputTokens:3*(99+seq),cachedInputTokens:0,outputTokens:3*(9+seq)})
+assert.equal(restored.nativeBase.inputTokens,brief.nativeBase.inputTokens+costs.at(-1).inputTokens)
+await fresh.close()
 assert.equal(scratch.length,workers)
 assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
 queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange|search_project|shared-question|After restart/)
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
-provider.discardProject(shared.threadId)
 assert.equal(b.sessionId,a.sessionId)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')
 assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')

@@ -348,7 +348,14 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
   })
   return {
     server,invites,
-    listen(port=0){
+    async listen(port=0){
+      if(provider?.persistent&&provider.verifyCoordinator){
+        try { await provider.verifyCoordinator() }
+        catch {
+          workspace.coordinatorBlocked=true
+          console.error('Coordinator disabled. The read-only Codex startup check failed. Verify the CLI version and model, then restart.')
+        }
+      }
       return new Promise((resolve,reject)=>{
         server.once('error',reject)
         server.listen(port,'127.0.0.1',()=>{
@@ -357,14 +364,13 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
         })
       })
     },
-    close(){
+    async close(){
       changed()
       for(const item of views.values())clearTimeout(item.timer)
       const done=new Promise(resolve=>server.close(resolve))
       server.closeAllConnections()
       workspace.close()
-      provider?.close?.()
-      return done
+      await Promise.all([done,provider?.close?.()])
     }
   }
 }
@@ -432,7 +438,7 @@ async function main(){
   const app=createPilot({filename:join(dir,file),paired,limitUsd,google,roster,provider,publicOrigin:site?.origin,fileSecrets})
   const upstream=await app.listen(port)
   const origin=site?.origin??upstream
-  if(process.argv.includes('--preview')){
+  if(!live&&process.argv.includes('--preview')){
     const idle=setTimeout(()=>app.close(),60*60*1000)
     idle.unref()
     app.server.on('request',()=>idle.refresh())

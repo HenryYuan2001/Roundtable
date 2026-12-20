@@ -485,14 +485,15 @@ window.setupProjectCoordinator=function({
     const waiting=active||running(c.brief)||pending.has('coordinator'+project)
     field.disabled=c.shared!==true
     const hint=q('.coordWait')
-    const reason=p.reserveBlocked?'Insufficient lab budget for another run.':
+    const reason=c.blocked?'Coordinator offline. Ask the lab operator to check permissions and saved session state.':
+      p.reserveBlocked?'Insufficient lab budget for another run.':
       waiting?(active?'Replying to '+author(active):running(c.brief)?'Preparing the brief':'Sending')+'. You can keep drafting.':
       busy?'Waiting for a lab run to finish.':''
     hint.hidden=!reason
     setText(hint,reason)
-    q('[data-do="coordinate"]').disabled=!ready||field.disabled||blocked||waiting||!field.value.trim()
+    q('[data-do="coordinate"]').disabled=!ready||field.disabled||blocked||c.blocked||waiting||!field.value.trim()
     const brief=q('[data-do="brief"]')
-    if(brief)brief.disabled=!ready||blocked||waiting
+    if(brief)brief.disabled=!ready||blocked||c.blocked||waiting
     const wait=q('.taskWait')
     wait.hidden=ready&&!blocked
     if(!wait.hidden)setText(wait,!ready?'Waiting for connection.':p.paused?'New runs are paused.':
@@ -502,7 +503,7 @@ window.setupProjectCoordinator=function({
   async function request(isBrief){
     const d=draft(),question=d.body
     const lock='coordinator'+project
-    if(data().shared!==true||pending.has(lock))return
+    if(data().shared!==true||data().blocked||pending.has(lock))return
     const cmd=isBrief?{kind:'brief',project}:{kind:'projectAsk',project,body:question,...(d.room?{room:d.room}:{})}
     pending.add(lock)
     controls()

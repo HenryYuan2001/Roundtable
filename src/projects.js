@@ -113,22 +113,23 @@ class Projects {
     return memory.discussionCount(this.ws,project)
   }
 
-  native(project) {
-    const row=this.ws.get('SELECT session,base FROM coordinator_sessions WHERE project=?',project)
-    return row ? {sessionId:row.session,nativeBase:JSON.parse(row.base)} : {sessionId:null,nativeBase:null}
+  blocked(project) {
+    return !!this.ws.coordinatorBlocked||this.ws.unavailableCoordinators.has(project)
   }
 
-  // Cold-start recovery is independent of browser pagination. Only committed
-  // public discussion is eligible. Old citation numbers refer to past prompts.
-  recovery(project) {
-    const labels=new Map()
-    return this.ws.all(`SELECT d.number,m.actor,m.body AS question,m.reply FROM memory_discussions d
-      JOIN messages m ON m.id=d.message AND m.room=d.project
-      WHERE d.project=? AND m.kind='projectAsk' AND m.status='done' ORDER BY d.number`,project)
-      .map(({actor,...row})=>{
-        if (!labels.has(actor)) labels.set(actor,this.speaker(project,actor))
-        return {...labels.get(actor),...row}
-      })
+  native(project) {
+    const row=this.ws.get('SELECT session,base FROM coordinator_sessions WHERE project=?',project)
+    const empty={sessionId:null,nativeBase:null}
+    if(!row)return empty
+    let saved
+    try { saved=JSON.parse(row.base) } catch { return null }
+    if(!saved?.turnId||!row.session)return null
+    const {storage,...nativeBase}=saved
+    // Before 1.5 the ID named an ephemeral process that cannot be resumed.
+    // Project notes, discussion search and citations already span the upgrade.
+    if(storage===undefined||storage==='ephemeral'&&this.ws.provider.persistent)return empty
+    if(storage!==(this.ws.provider.persistent?'native':'ephemeral'))return null
+    return {sessionId:row.session,nativeBase}
   }
 
   latestBrief(project) {
@@ -160,13 +161,13 @@ class Projects {
 
   // Shared questions and newcomer briefs have the same project boundaries.
   // Nothing from the pre-1.4 personal assistant is eligible for this path.
-  context(project, actor, question='', focusRoom) {
+  context(project, actor, question='', focusRoom, continuing=false) {
     const ws=this.ws, id=project.id
     const completed=this.count(id)
     const {revision,...notes}=this.notes(id)
     const {author:member,speaker}=this.speaker(id,actor)
     const discussions=this.discussions(id)
-    const history=memory.sharedHistory(ws,id,{question,member,speaker})
+    const history=memory.sharedHistory(ws,id,{question,member,speaker,continuing})
     const lastSeen=ws.get(`SELECT c.completed FROM messages m JOIN coordinator_records c ON c.message=m.id
       JOIN coordinator_snapshots s ON s.message=m.id
       WHERE m.room=? AND m.kind IN ('brief','projectAsk') AND m.status='done' ORDER BY m.rowid DESC LIMIT 1`,id)?.completed
@@ -270,7 +271,7 @@ class Projects {
     const saved=brief?.status==='done'?brief:previousBrief
     const newResults=saved?completed-saved.covered:0
     const newDiscussions=saved?discussions-saved.coveredDiscussions:0
-    return {project,shared:true,completed,memory:book,brief,previousBrief,chat,hasEarlier,archiveCount,
+    return {project,shared:true,blocked:this.blocked(project),completed,memory:book,brief,previousBrief,chat,hasEarlier,archiveCount,
       discussions,newDiscussions,newResults,activity:this.activity(project,newResults),
       running:[...ws.running.values()].filter(r=>r.coordinator).length}
   }

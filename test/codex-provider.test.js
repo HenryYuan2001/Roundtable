@@ -11,6 +11,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
 const { CodexProvider, coordinatorReadTool, coordinatorReadGuidance } = require('../src/codex-provider')
+const policy = require('../src/coordinator-policy')
 
 const secret = 'stub-private-test-key'
 const usage = (inputTokens, cachedInputTokens, outputTokens) =>
@@ -31,7 +32,7 @@ function fixture(t, modify = () => {}, overrides = {}) {
     binary: path.join(root, 'mock-codex'), model: 'test-model', root, apiKey: secret,
     rates: { input: 1, cached: 0.5, output: 2 }, ...overrides
   }
-  const calls = [], requests = [], charged = []
+  const calls = [], requests = [], charged = [], saved = new Map()
   t.mock.method(childProcess, 'spawn', (binary, args, options) => {
     const child = new EventEmitter()
     child.stdin = new PassThrough()
@@ -42,7 +43,11 @@ function fixture(t, modify = () => {}, overrides = {}) {
       child.emit('close')
     }
     calls.push({ binary, args, options, child })
-    const threadId = 'native-' + calls.length
+    child.stdin.once('finish',()=>{
+      child.stdout.end()
+      child.emit('close',0,null)
+    })
+    let threadId = 'native-' + calls.length
     let n = 0, profile
     child.stdin.on('data', chunk => {
       const req = JSON.parse(chunk)
@@ -50,7 +55,6 @@ function fixture(t, modify = () => {}, overrides = {}) {
       const messages = []
       const result = value => messages.push({ id: req.id, result: value })
       if (req.method === 'initialize') result({})
-      if (req.method === 'thread/inject_items') result({})
       if (req.method === 'account/login/start') result({type:'apiKey'})
       if (req.method === 'model/list') result({
         data: (settings.catalog ?? [{ model: settings.model, efforts: ['high', 'xhigh', 'max'] }]).map(entry => ({
@@ -58,13 +62,21 @@ function fixture(t, modify = () => {}, overrides = {}) {
         })),
         nextCursor: null
       })
-      if (req.method === 'thread/start') {
+      if (req.method === 'thread/start'||req.method === 'thread/resume') {
+        if(req.method==='thread/resume'){
+          threadId=req.params.threadId
+          n=saved.get(threadId)
+          assert.ok(n)
+        }
+        const ephemeral=req.params.ephemeral===true
         profile = { model: req.params.model, modelProvider: req.params.modelProvider, reasoningEffort: req.params.config.model_reasoning_effort }
         result({
-          ...profile, isolatedDynamicTools: true, thread: { ...profile, id: threadId, ephemeral: true },
+          ...profile, cwd:options.cwd, isolatedDynamicTools:ephemeral,
+          thread: { ...profile, id:threadId, ephemeral, cwd:options.cwd, environments:[] },
           sandbox: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never'
         })
       }
+      if (req.method==='thread/turns/list') result({data:[{id:'turn-'+n,status:'completed'}]})
       if (req.method === 'thread/settings/update') {
         profile = { model: req.params.model, modelProvider: 'team_codex', reasoningEffort: req.params.effort }
         result({})
@@ -76,6 +88,7 @@ function fixture(t, modify = () => {}, overrides = {}) {
       if (req.method === 'thread/read') result({ thread: { ...profile, id: threadId, ephemeral: true } })
       if (req.method === 'turn/start') {
         n++
+        saved.set(threadId,n)
         const turnId = 'turn-' + n
         const notify = (method, params) => messages.push({ method, params: { threadId, turnId, ...params } })
         result({ turn: { id: turnId } })
@@ -92,8 +105,8 @@ function fixture(t, modify = () => {}, overrides = {}) {
     return child
   })
   const provider = new CodexProvider(settings)
-  t.after(() => {
-    provider.close()
+  t.after(async () => {
+    await provider.close()
     fs.rmSync(root, { recursive: true, force: true })
   })
   const ask = opts => provider.reply({
@@ -708,8 +721,13 @@ const projectInput={
   readExchange:()=>({part:'snippet'}),searchProject:()=>({research:[],discussion:[]})
 }
 
+function durableProject(t,modify){
+  const verified=t.mock.method(policy,'verify',async()=>JSON.stringify({models:[{slug:'test-model'}]}))
+  return {...fixture(t,modify,{persistent:true}),verified}
+}
+
 test('Coordinator checkpoints are bound to one project and one native turn', async t => {
-  const {provider,calls,requests}=fixture(t,undefined,{persistent:true})
+  const {provider,calls,requests}=durableProject(t)
   const run=options=>provider.projectTurn({...projectInput,...options})
   const first=run()
   await assert.rejects(run(),/busy/)
@@ -722,7 +740,7 @@ test('Coordinator checkpoints are bound to one project and one native turn', asy
   await assert.rejects(run({...a,sessionId:b.sessionId}),/checkpoint/)
   await assert.rejects(run({...a,nativeBase:{...a.nativeBase,inputTokens:900}}),/checkpoint/)
   await assert.rejects(run(),/checkpoint/)
-  const next=await run({...a,recoveryHistory:()=>{throw Error('Do not replay live history')}})
+  const next=await run(a)
   assert.equal(next.sessionId,a.sessionId)
   assert.equal(next.recovered,false)
   assert.equal(next.nativeBase.inputTokens,20)
@@ -731,8 +749,7 @@ test('Coordinator checkpoints are bound to one project and one native turn', asy
   assert.equal(requests.filter(r=>r.method==='turn/start').length,3)
   for(const {params} of requests.filter(r=>r.method==='thread/start')){
     assert.deepEqual(params.dynamicTools.map(t=>t.name),['read_exchange','search_project'])
-    assert.equal(params.isolatedDynamicTools,true)
-    assert.equal(params.ephemeral,true)
+    assert.equal(params.ephemeral,false)
     assert.deepEqual(params.environments,[])
     assert.equal(params.useSearchMcp,false)
     assert.equal(params.sandbox,'read-only')
@@ -740,8 +757,15 @@ test('Coordinator checkpoints are bound to one project and one native turn', asy
     assert.match(params.developerInstructions,/project\.speaker.*reset each turn.*shared discussion.*never research evidence/)
   }
   assert.doesNotMatch(JSON.stringify(requests),/coordinator:alpha|coordinator:beta|thread\/resume/)
-  provider.close()
-  assert.ok(calls.every(c=>c.child.killed))
+  assert.notEqual(calls[0].options.env.CODEX_HOME,calls[1].options.env.CODEX_HOME)
+  for(const call of calls){
+    assert.equal(call.options.env.CODEX_EXEC_SERVER_URL,'none')
+    assert.equal(call.options.env.TEAM_CODEX_API_KEY,undefined)
+    assert.ok(call.args.includes('agents.enabled=false'))
+    assert.ok(call.args.some(a=>a.startsWith('model_catalog_json=')))
+  }
+  await provider.close()
+  assert.ok(calls.every(c=>c.child.stdin.writableEnded))
 })
 
 test('shared search accepts multiple lookups but rejects extra scope, secrets and unsafe arguments',async t=>{
@@ -764,7 +788,7 @@ test('shared search accepts multiple lookups but rejects extra scope, secrets an
   assert.ok(!JSON.stringify(responses).includes(secret))
 })
 
-test('a failed Coordinator worker is discarded and can only recover verified prior discussion',async t=>{
+test('a failed ephemeral Coordinator worker is discarded and gets no private replay',async t=>{
   let error=false
   const {provider,calls,requests}=fixture(t,(req,messages)=>{
     if(error&&req.method==='turn/start') messages.at(-2).params.item.type='commandExecution'
@@ -775,44 +799,87 @@ test('a failed Coordinator worker is discarded and can only recover verified pri
   await assert.rejects(run({...first,prompt:'discarded request'}),/failed/)
   assert.equal(calls[0].child.killed,true)
   error=false
-  const row={number:1,speaker:'Member 1',author:'Amy',question:'Original',reply:first.reply,extra:'untrusted-extra'}
-  await assert.rejects(run({...first,recoveryHistory:()=>[{...row,reply:secret}]}),/failed/)
-  assert.equal(calls[1].child.killed,true)
-  const restored=await run({...first,recoveryHistory:()=>[row]})
+  const restored=await run(first)
   assert.equal(restored.recovered,true)
   assert.notEqual(restored.sessionId,first.sessionId)
-  const injections=requests.filter(r=>r.method==='thread/inject_items')
-  assert.equal(injections.length,1)
-  assert.equal(injections[0].params.threadId,restored.sessionId)
-  assert.doesNotMatch(JSON.stringify(injections),/untrusted-extra|discarded request/)
+  assert.equal(requests.some(r=>r.method==='thread/inject_items'),false)
+  assert.doesNotMatch(requests.at(-1).params.input[0].text,/discarded request/)
 })
 
-test('idle projects release the child and restore a bounded contiguous tail with older discussion searchable',async t=>{
-  const {provider,calls,requests}=fixture(t)
-  const timeout=globalThis.setTimeout
-  let release
-  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
-    if(ms===60*60*1000)release=fn
-    return timeout(fn,ms,...args)
-  })
-  const start=await provider.projectTurn(projectInput)
-  release()
+test('a Coordinator stays available across a week of inactivity with no model or recovery calls',async t=>{
+  const {provider,calls,requests,charged}=durableProject(t)
+  t.mock.timers.enable({apis:['setTimeout']})
+  const input={...projectInput,onUsage:value=>charged.push(value)}
+  const first=await provider.projectTurn(input)
+  const counts=[requests.length,charged.length]
+  t.mock.timers.tick(7*24*60*60*1000)
+  assert.ok(!calls[0].child.killed)
+  assert.deepEqual([requests.length,charged.length],counts)
+  const next=await provider.projectTurn({...input,...first,prompt:'Where did we leave off?'})
+  assert.equal(next.sessionId,first.sessionId)
+  assert.equal(next.recovered,false)
+  assert.equal(calls.length,1)
+  assert.equal(requests.filter(r=>r.method==='thread/start').length,1)
+  assert.equal(requests.filter(r=>r.method==='turn/start').length,2)
+  assert.equal(requests.filter(r=>r.method==='thread/inject_items').length,0)
+  await provider.close()
+  assert.equal(calls[0].child.stdin.writableEnded,true)
+})
+
+test('a cold coordinator reconnects by ID without sending stored messages or charging old usage',async t=>{
+  const {provider,calls,requests}=durableProject(t)
+  const first=await provider.projectTurn({...projectInput,prompt:'First marker'})
+  calls[0].child.kill()
+  const billed=[]
+  const restored=await provider.projectTurn({...projectInput,...first,onUsage:u=>billed.push(u)})
+  assert.equal(restored.recovered,false)
+  assert.equal(restored.sessionId,first.sessionId)
+  assert.equal(restored.nativeBase.inputTokens,20)
+  assert.deepEqual(billed.at(-1),usage(10,4,5))
+  assert.equal(calls[0].options.env.CODEX_HOME,calls[1].options.env.CODEX_HOME)
+  const resume=requests.find(r=>r.method==='thread/resume')
+  assert.equal(resume.params.threadId,first.sessionId)
+  assert.equal(resume.params.history,undefined)
+  assert.equal(resume.params.sandbox,'read-only')
+  assert.equal(resume.params.dynamicTools,undefined)
+  assert.doesNotMatch(JSON.stringify(requests.slice(requests.indexOf(resume))),/First marker|thread\/inject_items/)
+})
+
+test('a changed CLI must pass verification before a warm project can send another prompt',async t=>{
+  const {provider,requests,verified,calls}=durableProject(t)
+  const first=await provider.projectTurn(projectInput)
+  verified.mock.mockImplementation(async()=>{throw new Error('Inspection failed')})
+  await assert.rejects(provider.projectTurn({...projectInput,...first,prompt:'Never sent'}),{code:'COORDINATOR_UNVERIFIED'})
+  assert.equal(calls.length,1)
   assert.equal(calls[0].child.killed,true)
-  const history=Array.from({length:50},(_,i)=>({number:i+1,speaker:'Member 1',author:'Amy',
-    question:'Question '+(i+1),reply:'x'.repeat(12000)}))
-  const restored=await provider.projectTurn({...projectInput,...start,recoveryHistory:()=>history})
-  assert.equal(restored.recovered,true)
-  const {items}=requests.find(r=>r.method==='thread/inject_items').params
-  assert.ok(Buffer.byteLength(JSON.stringify(items))<161000)
-  assert.match(items[0].content[0].text,/search_project/)
-  const numbers=items.slice(1).filter(r=>r.role==='user').map(r=>JSON.parse(r.content[0].text).recoveredDiscussion)
-  assert.deepEqual(numbers,history.slice(-numbers.length).map(r=>r.number))
-  assert.ok(numbers.length>8)
+  assert.doesNotMatch(JSON.stringify(requests),/Never sent/)
 })
 
-test('a full workspace shares twelve questions and a newcomer brief, then restores member attribution after sleep',async t=>{
+for(const condition of ['local environment','network','wrong ID','wrong turn']){
+  test('resuming a Coordinator rejects '+condition+' before sending a prompt',async t=>{
+    const {provider,requests,calls}=durableProject(t,(req,messages)=>{
+      if(req.method==='thread/resume'){
+        const {thread,sandbox}=messages[0].result
+        if(condition==='local environment')thread.environments=[{environmentId:'local'}]
+        if(condition==='network')sandbox.networkAccess=true
+        if(condition==='wrong ID')thread.id='unrelated'
+      }
+      if(req.method==='thread/turns/list'&&condition==='wrong turn')messages[0].result.data[0].id='advanced'
+    })
+    const first=await provider.projectTurn(projectInput)
+    calls[0].child.kill()
+    await assert.rejects(provider.projectTurn({...projectInput,...first,prompt:'Do not send this'}),
+      {code:'COORDINATOR_SESSION_UNAVAILABLE'})
+    assert.equal(calls.length,2)
+    assert.equal(calls[1].child.killed,true)
+    assert.equal(requests.filter(r=>r.method==='turn/start').length,1)
+    assert.doesNotMatch(JSON.stringify(requests),/Do not send this/)
+  })
+}
+
+test('a full workspace shares twelve questions and a newcomer brief, then restores member attribution after worker loss',async t=>{
   const {Workspace}=require('../src/workspace')
-  const {provider,calls,requests}=fixture(t)
+  const {provider,calls,requests}=durableProject(t)
   const ws=new Workspace(':memory:',()=>{},provider,1,'local')
   t.after(()=>ws.close())
   const project='cycle'
@@ -830,13 +897,15 @@ test('a full workspace shares twelve questions and a newcomer brief, then restor
   provider.discardProject('coordinator:'+project)
   await ask(13)
   assert.equal(calls.length,2)
-  assert.equal(ws.projects.native(project).nativeBase.inputTokens,10)
-  const items=requests.find(r=>r.method==='thread/inject_items').params.items
-  assert.equal(items.length,24)
-  const questions=items.filter(r=>r.role==='user').map(r=>JSON.parse(r.content[0].text).project)
+  assert.equal(ws.projects.native(project).nativeBase.inputTokens,140)
+  assert.equal(requests.filter(r=>r.method==='thread/inject_items').length,0)
+  assert.equal(requests.filter(r=>r.method==='thread/resume').length,1)
+  const context=JSON.parse(requests.at(-1).params.input[0].text.split('\n').at(-1)).project
+  assert.equal(context.member,'Alex Rivera')
+  const questions=context.history
   assert.deepEqual(questions.map(q=>q.question),Array.from({length:12},(_,i)=>'Topic '+i))
-  assert.equal(questions[0].member,'Maya Chen')
-  assert.equal(questions[1].member,'Alex Rivera')
+  assert.equal(questions[0].author,'Maya Chen')
+  assert.equal(questions[1].author,'Alex Rivera')
   assert.notEqual(questions[0].speaker,questions[1].speaker)
   assert.equal(questions[0].speaker,questions[10].speaker)
 })

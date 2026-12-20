@@ -58,10 +58,10 @@ function success(args,id,recovered=false){
 
 test('a native project session follows the project across speakers, briefs and cold starts',async t=>{
   const requests=[]
-  const {ws,open}=fixture(t,{projectTurn:async args=>{
+  const {ws,open}=fixture(t,{persistent:true,projectTurn:async args=>{
     requests.push(args)
     args.onProgress({progress:'Checking sources'})
-    return success(args,requests.length,requests.length===5)
+    return success(args,requests.length)
   }})
   const other=ws.command('maya',cmd('project',{body:'Second project'})).id
   ws.command('maya',question('cycle','Orchid idea'))
@@ -84,17 +84,47 @@ test('a native project session follows the project across speakers, briefs and c
   assert.equal(r.nativeBase.inputTokens,3000)
   assert.equal(r.sessionId,'session-1')
   assert.equal(r.searchProject({query:'Orchid'}).discussion[0].author,'Maya Chen')
-  assert.deepEqual(r.recoveryHistory().map(e=>[e.author,e.number,e.question]),[
+  assert.equal('recoveryHistory' in r,false)
+  assert.deepEqual(parsed(r).project.history.map(e=>[e.author,e.number,e.question]),[
     ['Maya Chen',1,'Orchid idea'],['Alex Rivera',2,'Which idea did Maya propose?']])
   await tick()
   assert.equal(current(next).brief.stale,true)
   assert.equal(current(next).newDiscussions,1)
   next.command('maya',question('cycle','Tell me more.'))
   await tick()
-  assert.equal(requests[5].sessionId,'recovered-5')
-  assert.equal(requests[5].nativeBase.inputTokens,1000)
+  assert.equal(requests[5].sessionId,'session-1')
+  assert.equal(requests[5].nativeBase.inputTokens,4000)
   assert.equal(current(next,'jordan').chat.at(-1).attemptUsd,0.0012)
   assert.equal(current(next,'jordan',other).chat[0].reply,'Shared answer 2')
+})
+
+test('native follow-ups fetch relevant discussion without replaying the recent window',async t=>{
+  const requests=[]
+  const {ws}=fixture(t,{persistent:true,projectTurn:async args=>{
+    requests.push(args)
+    return success(args,requests.length)
+  }})
+  for(const body of ['Orchid','Unrelated trial','Last experiment','Orchid details']){
+    ws.command('maya',question('cycle',body))
+    await tick()
+  }
+  const context=parsed(requests[3]).project
+  assert.deepEqual(context.history.map(h=>h.number),[1,3])
+  assert.equal(context.discussionCount,3)
+  assert.doesNotMatch(requests[3].prompt,/Unrelated trial/)
+  assert.equal(requests[3].searchProject({query:'unrelated'}).discussion[0].number,2)
+  ws.command('alex',cmd('brief',{project:'cycle'}))
+  await tick()
+  assert.equal(parsed(requests[4]).project.history.length,4)
+})
+
+test('a malformed checkpoint never starts a replacement thread',t=>{
+  const {ws,calls}=fixture(t,{persistent:true})
+  ws.run('INSERT INTO coordinator_sessions VALUES(?,?,?)','cycle','damaged','{')
+  assert.throws(()=>ws.command('alex',question('cycle','Try again')),{status:503})
+  assert.equal(current(ws).blocked,true)
+  assert.equal(calls.length,0)
+  assert.equal(ws.policy().paused,false)
 })
 
 test('a failed native checkpoint never enters project memory and evicts the worker',async t=>{
@@ -110,7 +140,7 @@ test('a failed native checkpoint never enters project memory and evicts the work
   assert.equal(current(ws).chat[0].status,'failed')
   assert.equal(current(ws).chat[0].reply,'')
   assert.equal(ws.projects.native('cycle').sessionId,null)
-  assert.deepEqual(ws.projects.recovery('cycle'),[])
+  assert.equal(ws.projects.discussions('cycle'),0)
 })
 
 test('old private discussions remain available only in their owner’s archive',async t=>{
@@ -136,9 +166,83 @@ test('old private discussions remain available only in their owner’s archive',
   await tick()
   next.command('alex',cmd('brief',{project:'cycle'}))
   assert.doesNotMatch(calls[1].prompt,/Private question|Confidential answer/)
-  assert.deepEqual(next.projects.recovery('cycle').map(x=>x.question),['Catch me up'])
+  assert.deepEqual(parsed(calls[1]).project.history.map(x=>x.question),['Catch me up'])
   calls[1].resolve({reply:'Shared overview'})
   await tick()
+})
+
+test('1.4 upgrade retires only ephemeral IDs and preserves attribution, search and usage',async t=>{
+  const requests=[]
+  const {ws,open}=fixture(t,{persistent:true,projectTurn:async args=>{
+    requests.push(args)
+    return success(args,requests.length)
+  }})
+  ws.command('maya',question('cycle','Remember the cardinal sample.'))
+  await tick()
+  const old=ws.projects.native('cycle')
+  ws.run('UPDATE coordinator_sessions SET base=?',JSON.stringify(old.nativeBase))
+  const migrated=open()
+  migrated.command('alex',question('cycle','What did Maya suggest?'))
+  await tick()
+  const second=requests[1]
+  assert.equal(second.sessionId,null)
+  assert.equal(second.nativeBase,null)
+  assert.equal(second.searchProject({query:'cardinal'}).discussion[0].author,'Maya Chen')
+  assert.equal(current(migrated).chat.length,2)
+  assert.equal(room(migrated,'cycle').costs.group,0.0024)
+  const restarted=open()
+  restarted.command('jordan',question('cycle','Which sample?'))
+  assert.equal(requests[2].sessionId,'session-2')
+  assert.equal(requests[2].nativeBase.inputTokens,1000)
+  await tick()
+  assert.equal(current(restarted).chat.at(-1).status,'done')
+})
+
+test('a persistent session cannot silently fall back to a fresh thread',async t=>{
+  let attempts=0
+  const {ws}=fixture(t,{persistent:true,projectTurn:async args=>success(args,++attempts,attempts>1)})
+  ws.command('maya',question('cycle','Original discussion'))
+  await tick()
+  ws.command('alex',question('cycle','Unexpected reset'))
+  await tick()
+  assert.equal(current(ws).chat.at(-1).status,'failed')
+  assert.equal(ws.projects.native('cycle').sessionId,'session-1')
+  assert.equal(ws.projects.discussions('cycle'),1)
+  assert.equal(ws.policy().paused,true)
+})
+
+test('a failed upgrade check disables coordinator inference without pausing unrelated work',async t=>{
+  const {ws,work}=fixture(t,{persistent:true,projectTurn:async ()=>{
+    throw Object.assign(new Error('Private inspection details'),{code:'COORDINATOR_UNVERIFIED'})
+  }})
+  ws.command('maya',question('cycle','What is changing?'))
+  await tick()
+  assert.equal(current(ws).blocked,true)
+  assert.equal(current(ws).chat[0].status,'failed')
+  assert.doesNotMatch(JSON.stringify(current(ws)),/Private inspection details/)
+  assert.throws(()=>ws.command('alex',question('cycle','Checking again')),{status:503})
+  assert.equal(ws.policy().paused,false)
+  await seed(ws,work)
+  assert.equal(current(ws).completed,1)
+})
+
+test('a failed native resume blocks only the affected project before any charge',async t=>{
+  const {ws}=fixture(t,{persistent:true,projectTurn:async args=>{
+    if(args.threadId==='coordinator:cycle')
+      throw Object.assign(new Error('Private session details'),{code:'COORDINATOR_SESSION_UNAVAILABLE'})
+    return success(args,1)
+  }})
+  const other=ws.command('alex',cmd('project',{body:'Other'})).id
+  ws.command('maya',question('cycle','What happened?'))
+  await tick()
+  assert.equal(current(ws).blocked,true)
+  assert.doesNotMatch(JSON.stringify(current(ws)),/Private session details/)
+  assert.equal(ws.policy().paused,false)
+  assert.equal(current(ws,'alex',other).blocked,false)
+  assert.throws(()=>ws.command('alex',question('cycle','Try again')),{status:503})
+  ws.command('alex',question(other,'What should we test?'))
+  await tick()
+  assert.equal(current(ws,'alex',other).chat.at(-1).status,'done')
 })
 
 test('one shared project conversation keeps speakers, costs and newcomer briefs across restart',async t=>{

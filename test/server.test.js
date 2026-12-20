@@ -337,6 +337,24 @@ test('a named demo member can join, post and return after a restart', async t =>
   assert.equal((await next.act(restored, post)).replay, true)
 })
 
+test('a rejected startup policy check leaves reading and lab discussion available',async t=>{
+  const provider=fakeProvider()
+  provider.persistent=true
+  provider.verifyCoordinator=t.mock.fn(async()=>{throw Error('private probe details')})
+  const log=t.mock.method(console,'error',()=>{})
+  const api=await fixture(t)({paired:true,provider})
+  assert.equal(provider.verifyCoordinator.mock.callCount(),1)
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c=>c.arguments)),/private probe details/)
+  const token=await api.join('maya')
+  assert.equal((await api.state(token)).coordinator.blocked,true)
+  await api.act(token,{id:randomUUID(),kind:'projectAsk',project:'cycle',body:'Blocked'},503)
+  await api.act(token,action('post','Open to members'))
+  const state=await api.state(token)
+  assert.equal(state.coordinator.chat.length,0)
+  assert.equal(roomOf(state,'cycle').posts.at(-1).body,'Open to members')
+  assert.equal(provider.calls.length,0)
+})
+
 test('project presence, shared briefs and attributed coordinator discussion work over HTTP',async t=>{
   const api=await fixture(t)()
   const maya=await api.join('maya'),alex=await api.join('alex')

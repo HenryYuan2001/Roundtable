@@ -43,7 +43,11 @@ Each project has its own conversation and search scope. The coordinator can see 
 
 In live mode, questions and briefs use the same isolated, read-only Codex thread while it is active. Codex manages context and automatic compaction. Roundtable also provides recent and relevant earlier discussions, team notes and selected research evidence. The coordinator can search the project's index and inspect the source text. A large project may only fit in excerpts. Check numbered sources for details and try a distinctive name, phrase or experiment number if an answer misses something.
 
-After a restart or an hour of inactivity, the next request starts a fresh isolated thread. Roundtable restores recent completed shared questions and answers in order with their speakers. Older discussion and research remain searchable. Native in-memory state and previous compaction artifacts are lost when the worker exits.
+You can close your browser and return days later. There is no idle timeout. Keeping the coordinator open makes no model calls. In the `research` and `persistent` profiles, the next question or brief after a server restart resumes the same native Codex thread, including the compaction records Codex saved. The legacy `ephemeral` profile starts a new thread after a restart and can still search the project.
+
+**Upgrading from 1.4** — Earlier coordinator threads lived only in memory. Your first new question or brief starts a durable conversation in the two persistent profiles. Shared discussions, authors, briefs, notes and citations stay available. Personal archives stay private.
+
+If you see **Coordinator offline**, you can still read the discussion and saved briefs. Ask the lab operator to [check permissions and session recovery](deploy/README.md#coordinator-persistence-and-upgrade-checks-in-15). Roundtable pauses new coordinator requests if it cannot verify read-only access or resume the saved conversation safely.
 
 ### Model use
 
@@ -177,7 +181,7 @@ This local pilot uses one-use state, a browser binding, nonce, PKCE and [Google 
 
 ## Storage and spending
 
-SQLite databases live in `data/` by default. The adjacent `.projects` directory, such as `lab-live.sqlite.projects`, holds file versions. Stop the service and back up the databases, file versions and native studies directory together. Allow disk space for older snapshots. The app stores messages, names, files and accounting records without encryption at rest. Set `TEAM_CODEX_DATA_DIR` to a private absolute directory outside the source tree. Use one server process per database.
+SQLite databases live in `data/` by default. The adjacent `.projects` directory, such as `lab-live.sqlite.projects`, holds file versions. Stop the service and back up the databases, file versions and both native directories (`studies` and `coordinators`) together. Allow disk space for older snapshots. The app stores messages, names, files and accounting records without encryption at rest. Set `TEAM_CODEX_DATA_DIR` to a private absolute directory outside the source tree. Use one server process per database.
 
 Once the server accepts a turn, the browser can disconnect. A separate lab host must stay online. A local demo closes when its host shuts down. Live turns have a ten-minute timeout. This release has no scheduler or automatic job recovery.
 

@@ -53,9 +53,11 @@ Open **Project memory** in the coordinator to see your team's decisions alongsid
 
 ![Shared project notes and an automatically updated thread index. Alex's latest result and Maya's earlier exchange link back to their sources.](docs/memory.png)
 
-Roundtable indexes completed research and shared discussions locally. In live mode the coordinator keeps one read-only Codex conversation active per project. Codex manages the active context and automatic compaction. The coordinator can search earlier discussion by speaker or topic and look up research sources again after compaction.
+Roundtable indexes completed research and shared discussions locally. Each project has one read-only coordinator. It can search earlier discussion by speaker or topic and look up the original research even after Codex compacts a long conversation.
 
-After a restart or an hour of inactivity, Roundtable rebuilds the conversation from saved public project messages, notes and evidence. Older material remains searchable. See [context and recovery](GUIDE.md#privacy-and-context) and the [historical 1.2–1.3 benchmark](docs/benchmark.md).
+**New in 1.5** — In the research and persistent profiles, Codex saves the coordinator conversation and manages automatic compaction. After a restart the next question resumes the same native thread. There is no idle timeout or background model traffic to keep it alive.
+
+Roundtable [tests the coordinator's permissions](deploy/README.md#coordinator-persistence-and-upgrade-checks-in-15) on startup and when the Codex executable changes. The check uses synthetic conversations on the server and requires no paid model calls. See [context and recovery](GUIDE.md#privacy-and-context) and the [historical 1.2–1.3 benchmark](docs/benchmark.md).
 
 ## Catch up on a study
 
@@ -76,6 +78,7 @@ flowchart TD
     B <-->|Save and restore| D[("SQLite and file snapshots")]
     D -->|Index shared discussions and research| I["Project memory · SQLite FTS5"]
     B <-->|One shared conversation per project| J["Read-only Codex coordinator"]
+    J <-->|Start and resume| K[("Native project conversation and compaction history")]
     J <-->|Search and read within this project| I
     J <-->|Briefs and follow-ups| F["OpenAI API"]
     B <-->|Private stdio| E["Codex App Server"]
@@ -88,13 +91,14 @@ flowchart TD
 | --- | --- |
 | [Browser](src/demo.js) | Shows who is present, streams answers, and keeps discussion separate from model requests. |
 | [Project coordinator](src/projects.js) | Keeps the same attributed conversation for all members of a project. [Selects evidence](src/coordinator-context.js) for newcomer briefs and follow-ups. A member reviews the task before starting a separate research thread. |
+| [Read-only check](src/coordinator-probe.js) | Tests a new and a resumed coordinator against a local model simulator. Only project search and exchange lookup may be available. |
 | [Project memory](src/project-memory.js) | Indexes completed work and shared discussion, keeps team notes separate from excerpts and limits native Codex reads to the current project. |
 | [Roundtable server](server.js) | Verifies invited members, coordinates one active question per study, and attributes [estimated spending](src/usage-ledger.js) to the person who submitted it. |
 | [Native Codex session](src/native-session.js) | Starts, resumes, or forks a Codex thread. Codex manages context, compaction, tool calls, and optional review by a second agent. |
 | [Project environment](src/research-environment.js) | Runs the native executor inside Bubblewrap. Python and shell commands can work on the current project copy without access to the lab API key or direct internet access. |
 | [File history](src/project-files.js) | Saves a validated snapshot with each successful answer. A fork starts from the selected answer's files, even if the original study has since changed. |
 
-**What survives sleep?** The next question automatically restores the files and resumes the conversation. The worker exits after each turn. Save scripts, plots, and intermediate results as files. Python variables and background processes disappear when the worker exits. A failed or cancelled turn leaves the previous file snapshot intact.
+**What survives a research worker's shutdown?** The next question automatically restores the files and resumes the conversation. Each study worker exits after its turn. Save scripts, plots, and intermediate results as files. Python variables and background processes disappear when the worker exits. A failed or cancelled turn leaves the previous file snapshot intact.
 
 **What happens to personal chats?** [Import chat](GUIDE.md#bring-a-personal-conversation-into-the-lab) lets you review and edit selected exchanges from Codex, ChatGPT, or a text export before sharing. The lab receives a text copy. Personal credentials, private model state, and running jobs stay outside the import.
 

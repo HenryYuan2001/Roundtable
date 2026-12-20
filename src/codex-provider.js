@@ -10,10 +10,11 @@ const readline = require('node:readline')
 const { isDeepStrictEqual } = require('node:util')
 const durable = require('./native-session')
 const environment = require('./research-environment')
+const policy = require('./coordinator-policy')
+const {probe} = require('./coordinator-probe')
 
 const providerId = 'team_codex'
 const turnTimeoutMs = 10 * 60 * 1000
-const projectIdleMs = 60 * 60 * 1000
 // The native model catalog must advertise each choice.
 const fixedEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const instructions = {
@@ -257,39 +258,53 @@ function difference(total, base) {
   return usage
 }
 
-// isolatedDynamicTools cannot resume a persisted rollout. Rehydrate only
-// completed public exchanges from this project into a fresh native thread.
-// Bound the cold-start payload, leaving room for new evidence. The complete
-// discussion stays searchable, including items outside this contiguous tail.
-function recoveryItems(history, secret) {
-  requireState(Array.isArray(history))
-  const pairs = []
-  let available = 160000
-  for (let i = history.length - 1; i >= 0; i--) {
-    const {number,author,speaker,question,reply} = history[i]
-    requireState(number === i + 1 && [author,speaker,question,reply].every(s =>
-      typeof s === 'string' && s.trim() && !s.includes(secret)))
-    const text = JSON.stringify({recoveredDiscussion:number,project:{member:author,speaker,question}})
-    const pair = [
-      {type:'message',role:'user',content:[{type:'input_text',text}]},
-      {type:'message',role:'assistant',content:[{type:'output_text',text:reply}]}
-    ]
-    available -= Buffer.byteLength(JSON.stringify(pair))
-    if (available < 0) break
-    pairs.push(pair)
+const projectProfile = {
+  baseInstructions:'You are a research assistant working with a team in a text-only conversation.',
+  developerInstructions:instructions.project,
+  tools:[coordinatorReadTool,coordinatorSearchTool]
+}
+
+function unverified() {
+  return Object.assign(new Error('Unable to verify the read-only Codex Coordinator. No project prompt was sent.'),
+    {code:'COORDINATOR_UNVERIFIED'})
+}
+
+function unavailable() {
+  return Object.assign(new Error('Coordinator checkpoint or session unavailable. No project prompt was sent.'),
+    {code:'COORDINATOR_SESSION_UNAVAILABLE'})
+}
+
+// The startup probe and live projects share the same CLI flags, identity
+// checks and thread startup path. Only the probe has a loopback origin.
+async function connectProject({binary,root,model,effort,catalogJSON,apiKey,origin,threadId,
+  nativeBase,sessionId,signal,onLaunch}) {
+  signal?.throwIfAborted()
+  const paths = durable.directories(root,threadId,nativeBase,true)
+  const session = launch(binary,root,apiKey,paths,
+    {research:false,search:'disabled',nativeLogin:true,catalogJSON,origin})
+  const abort = () => session.stop()
+  signal?.addEventListener('abort',abort,{once:true})
+  try {
+    onLaunch?.(session)
+    await session.initialize(apiKey)
+    await durable.open(session,{model,reasoningEffort:effort,sessionId,nativeBase,
+      providerId:session.provider,coordinator:projectProfile})
+    if (nativeBase) {
+      session.total = nativeBase
+      session.lastTurnId = nativeBase.turnId
+    }
+    return session
+  } catch (error) {
+    await session.dispose()
+    throw error
+  } finally {
+    signal?.removeEventListener('abort',abort)
   }
-  const items = pairs.reverse().flat()
-  if (pairs.length < history.length) {
-    const text = 'Earlier shared discussion is available through search_project. Recheck research citations against current evidence.'
-    items.unshift({type:'message',role:'user',content:[{type:'input_text',text}]})
-  }
-  return items
 }
 
 function launch(binary, root, key, persistentPaths, provider) {
-  // A summary or coordinator request keeps the lab's stdio login but gets no execution
-  // environment, web search, persistent home, or multi-agent capability.
-  const {research, search, nativeLogin = research} = provider
+  const {research, search, nativeLogin = research, catalogJSON, origin} = provider
+  const coordinator = catalogJSON !== undefined
   const flags = flagsFor(research, search, nativeLogin)
   fs.mkdirSync(root, { recursive: true, mode: 0o700 })
   const dir = fs.mkdtempSync(path.join(persistentPaths?.scratch ?? root, 'codex-'))
@@ -303,23 +318,28 @@ function launch(binary, root, key, persistentPaths, provider) {
       fs.mkdirSync(sub, { mode: 0o700 })
       return sub
     })
-    const args = persistentPaths ? [...flags,'--enable','multi_agent',
+    const args = persistentPaths && !coordinator ? [...flags,'--enable','multi_agent',
       '-c','agents.max_threads=2','-c','agents.max_depth=1','-c','check_for_update_on_startup=false']
       : [...flags,'--disable','multi_agent']
+    const env = {
+      ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+      HOME: home, USERPROFILE: home, CODEX_HOME: home, APPDATA: home, LOCALAPPDATA: home,
+      XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp,
+      ...(nativeLogin ? {PATH:'/usr/bin:/bin',SHELL:'/bin/bash'} : {TEAM_CODEX_API_KEY: key})
+    }
+    if (coordinator) policy.configure(args,env,dir,catalogJSON)
+    if (origin != null) {
+      requireState(coordinator && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
+      args.push('-c','openai_base_url="'+origin+'/v1"','-c','chatgpt_base_url="'+origin+'/chatgpt"')
+      Object.assign(env,{OPENAI_BASE_URL:origin+'/v1',HTTP_PROXY:origin,HTTPS_PROXY:origin,
+        ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost'})
+    }
     const child = childProcess.spawn(binary, args, {
-      cwd, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
-        HOME: home, USERPROFILE: home, CODEX_HOME: home, APPDATA: home, LOCALAPPDATA: home,
-        XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp,
-        ...(nativeLogin ? {PATH:'/usr/bin:/bin',SHELL:'/bin/bash'} : {TEAM_CODEX_API_KEY: key})
-      }
+      cwd, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],env
     })
-    const cleaned = new Promise(resolve => child.once('close', (code,signal) => {
-      const removed = clean()
-      resolve(removed && (!persistentPaths || (code === 0 && !signal)))
-    }))
-    return Object.assign(new Session(child, cwd, cleaned, persistentPaths),{research,search,provider:nativeLogin ? 'openai' : providerId})
+    const cleaned = new Promise(resolve => child.once('close', () => resolve(clean())))
+    return Object.assign(new Session(child, cwd, cleaned, persistentPaths),
+      {research,search,coordinator,provider:nativeLogin ? 'openai' : providerId})
   } catch (err) {
     clean()
     throw err
@@ -337,7 +357,11 @@ class Session {
     this.lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
     this.stream = this.lines[Symbol.asyncIterator]()
     for (const source of [child, child.stdin, this.lines]) source.on('error', () => this.stop())
-    child.once('close', () => { this.closed = true; this.lines.close() })
+    child.once('close', (code,signal) => {
+      this.exitOk = code === 0 && !signal
+      this.closed = true
+      this.lines.close()
+    })
   }
 
   stop() {
@@ -362,7 +386,7 @@ class Session {
     this.finishing = true
     this.child.stdin.end()
     const timer = setTimeout(() => this.stop(), 3500)
-    try { requireState(await this.cleaned && !this.forced) } finally { clearTimeout(timer) }
+    try { requireState(await this.cleaned && this.exitOk && !this.forced) } finally { clearTimeout(timer) }
   }
 
   send(message) {
@@ -385,11 +409,15 @@ class Session {
     if (event.method === 'thread/started') {
       this.checkProfile(event.params?.thread)
       if (this.research && this.bound) requireState(environment.selected(event.params.thread.environments))
+      if (this.coordinator) requireState(isDeepStrictEqual(event.params.thread.environments,[]) &&
+        (!this.id || event.params.thread.id === this.id))
     }
-    if (this.research) requireState(event.method !== 'thread/environment/disconnected')
+    if (this.research || this.coordinator) requireState(event.method !== 'thread/environment/disconnected')
     if (event.method === 'thread/settings/updated') {
       const settings = event.params?.threadSettings
       if (this.research) requireState(environment.selected(settings?.environments))
+      if (this.coordinator) requireState(isDeepStrictEqual(settings?.environments,[]) &&
+        settings.sandboxPolicy?.networkAccess === false)
       requireState(event.params?.threadId === this.id && settings?.model === this.model &&
         settings.modelProvider === this.provider && settings.effort === this.reasoningEffort &&
         settings.approvalPolicy === 'never' && settings.sandboxPolicy?.type === (this.research ? 'workspaceWrite' : 'readOnly') &&
@@ -449,12 +477,17 @@ class Session {
     }
   }
 
-  async initialize() {
+  async initialize(apiKey) {
     await this.request('initialize', {
       clientInfo: { name: 'team_codex', version: '1.0.0' },
       capabilities: { experimentalApi: true, explicitGatewayOauth: true }
     })
     this.send({ method: 'initialized' })
+    if (apiKey) {
+      // The lab key reaches Codex through local stdio only.
+      const login = await this.request('account/login/start',{type:'apiKey',apiKey})
+      requireState(login.type === 'apiKey')
+    }
   }
 
   async select(model, reasoningEffort, purpose = 'question', withReader = false) {
@@ -476,11 +509,11 @@ class Session {
       model, modelProvider: this.provider, allowProviderModelFallback: false,
       config: { model_reasoning_effort: reasoningEffort },
       // Native isolatedDynamicTools requires explicit instructions in both fields.
-      baseInstructions: 'You are a research assistant working with a team in a text-only conversation.',
+      baseInstructions: projectProfile.baseInstructions,
       developerInstructions: withReader ? instructions.coordinator.replace('Never run tools,', coordinatorReadGuidance) : instructions[purpose],
       cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', environments: [],
       ephemeral: true, isolatedDynamicTools: true,
-      dynamicTools: purpose === 'project' ? [coordinatorReadTool, coordinatorSearchTool] :
+      dynamicTools: purpose === 'project' ? projectProfile.tools :
         withReader ? [coordinatorReadTool] : [],
       ...(purpose === 'question' ? {} : {useSearchMcp:false})
     })
@@ -527,6 +560,10 @@ class Session {
         return { sessionId: this.id, reply }
       }
       if (method === 'thread/tokenUsage/updated') {
+        if (this.coordinator && this.lastTurnId && p.turnId === this.lastTurnId) {
+          durable.verifyReplay(p,this.id,{turnId:this.lastTurnId,...base})
+          continue
+        }
         requireState(p.threadId === this.id && p.turnId === turn.id)
         const total = p.tokenUsage?.total
         const change = difference(total, this.total)
@@ -561,6 +598,7 @@ class CodexProvider {
   #key
   #sessions = new Map()
   #projects = new Map()
+  #projectRuns = new Set()
   constructor({ binary, root, model, reasoningEffort, apiKey, rates, catalog, persistent = false,
     research = false, search = 'disabled', searchUsd = 0.01 }) {
     if (!path.isAbsolute(binary) || !path.isAbsolute(root) || !validModel(model) ||
@@ -637,13 +675,21 @@ class CodexProvider {
     forkContext(forkHistory)
   }
 
-  async #initialize(session) {
-    await session.initialize()
-    if (this.research) {
-      // Use a fresh in-memory CLI account for this app-server only.
-      const login = await session.request('account/login/start',{type:'apiKey',apiKey:this.#key})
-      requireState(login.type === 'apiKey')
-    }
+  async #projectPolicy() {
+    const {binary,model,reasoningEffort:effort} = this
+    try {
+      requireState(this.#key)
+      const catalog = await policy.verify(binary,model,effort,catalogJSON =>
+        probe({binary,model,effort,Reader:ExchangeReader,connect:options =>
+          connectProject({...options,binary,model,effort,catalogJSON,threadId:'coordinator:policy'})}))
+      requireState(typeof catalog === 'string' && catalog && this.#key)
+      return catalog
+    } catch { throw unverified() }
+  }
+
+  async verifyCoordinator() {
+    if (this.persistent) await this.#projectPolicy()
+    return true
   }
 
   summarize(input) {
@@ -658,15 +704,13 @@ class CodexProvider {
     const session = this.#projects.get(threadId)
     if (!session) return
     this.#projects.delete(threadId)
-    clearTimeout(session.idle)
     session.stop()
   }
 
-  // The app-server owns context and automatic compaction across members,
-  // briefs and questions. Never resume a research rollout to recover a
-  // Coordinator. Persistent threads cannot enforce isolatedDynamicTools.
+  // A project owns one live worker. After a restart only Codex may resume
+  // its saved rollout. Roundtable never reconstructs a thread by replaying text.
   async projectTurn({threadId, sessionId, nativeBase, prompt, onUsage, onProgress, signal,
-    readExchange, searchProject, recoveryHistory}) {
+    readExchange, searchProject}) {
     if (!this.#key || signal?.aborted) throw new Error('Codex unavailable or cancelled')
     const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(id) && !id.includes(this.#key)
     if (typeof threadId !== 'string' || !/^coordinator:[\w.-]+$/.test(threadId) ||
@@ -679,58 +723,73 @@ class CodexProvider {
     if (prior ? !validId(sessionId) || !validId(nativeBase?.turnId) || nativeBase.family !== family ||
       !counters.every(k => Number.isSafeInteger(nativeBase[k]) && nativeBase[k] >= 0) ||
       nativeBase.cachedInputTokens > nativeBase.inputTokens : nativeBase != null) {
-      throw new Error('Invalid project Coordinator checkpoint')
+      throw unavailable()
     }
     let session = this.#projects.get(threadId)
-    if (session?.busy) throw new Error('Project Coordinator is busy')
+    if (this.#projectRuns.has(threadId)) throw new Error('Project Coordinator is busy')
     if (session?.closed) {
       this.discardProject(threadId)
       session = undefined
     }
     if (session && (sessionId !== session.id || nativeBase.turnId !== session.lastTurnId ||
         counters.some(k => nativeBase[k] !== session.total[k]))) {
-      throw new Error('Stale project Coordinator checkpoint')
+      throw unavailable()
     }
-    const recovered = prior && !session
-    const abort = () => session?.stop()
+    this.#projectRuns.add(threadId)
+    let interrupted = false, started = false, verified = false
+    const abort = () => { interrupted = true; session?.stop() }
     const timer = setTimeout(abort, turnTimeoutMs)
     signal?.addEventListener('abort', abort, {once:true})
     try {
-      if (!session) {
+      // Check the executable before every turn, including reuse of a warm
+      // worker. A cached success is valid only for the same CLI and model.
+      const catalogJSON = this.persistent ? await this.#projectPolicy() : null
+      verified = true
+      requireState(this.#key && !interrupted)
+      if (!session && this.persistent) {
+        if (prior) onProgress?.({progress:'Resuming the shared Coordinator conversation'})
+        session = await connectProject({
+          binary:this.binary,root:this.root,model:this.model,effort:this.reasoningEffort,
+          apiKey:this.#key,catalogJSON,threadId,sessionId,nativeBase,signal,
+          onLaunch:worker => { session = worker; this.#projects.set(threadId,worker) }
+        })
+      } else if (!session) {
+        // The operator can explicitly choose in-memory sessions. In this
+        // mode a fresh worker gets the project's usual evidence and search.
         session = launch(this.binary, this.root, this.#key, null,
           {research:false, search:'disabled', nativeLogin:this.research})
         this.#projects.set(threadId,session)
-        session.busy = true
-        await this.#initialize(session)
+        await session.initialize()
         await session.select(this.model,this.reasoningEffort,'project')
-        requireState(validId(session.id) && session.id !== sessionId)
-        if (recovered) {
-          onProgress?.({progress:'Restoring the shared project discussion'})
-          const items = recoveryItems(recoveryHistory(),this.#key)
-          if (items.length) await session.request('thread/inject_items',{threadId:session.id,items})
-        }
-      } else {
-        clearTimeout(session.idle)
-        session.busy = true
+        requireState(session.id !== sessionId)
       }
+      requireState(!interrupted && !session.closed && this.#key && validId(session.id))
+      const recovered = prior && session.id !== sessionId
+      requireState(!this.persistent || !recovered)
       // Search can append current citations. Always bind fresh callbacks,
       // even when continuing the exact same native thread.
       const reader = new ExchangeReader(readExchange,this.#key,searchProject)
+      started = true
       const {reply} = await session.turn(prompt,onUsage,reader,onProgress)
       requireState(!session.closed && !signal?.aborted && !reply.includes(this.#key) && reply.length <= 32000 &&
         validId(session.lastTurnId) && (recovered || session.lastTurnId !== nativeBase?.turnId))
       const {inputTokens,cachedInputTokens,outputTokens} = session.total
-      session.idle = setTimeout(() => this.discardProject(threadId),projectIdleMs).unref()
       return {sessionId:session.id,reply,recovered,
         nativeBase:{family,turnId:session.lastTurnId,inputTokens,cachedInputTokens,outputTokens}}
     } catch {
       if (this.#projects.get(threadId) === session) this.discardProject(threadId)
-      if (session) await session.dispose()
+      try {
+        if (session) await session.dispose()
+      } catch {
+        // The worker was stopped. Keep its cleanup details out of client errors.
+      }
+      if (!verified) throw unverified()
+      if (!started) throw unavailable()
       throw new Error('Codex project Coordinator failed or usage incomplete. Verify charges before retrying.')
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort',abort)
-      if (session) session.busy = false
+      this.#projectRuns.delete(threadId)
     }
   }
 
@@ -753,7 +812,7 @@ class CodexProvider {
       session = launch(this.binary, this.root, this.#key, null,
         {research:false, search:'disabled', nativeLogin:this.research})
       this.#sessions.set(handle, session)
-      await this.#initialize(session)
+      await session.initialize(this.research ? this.#key : undefined)
       const reader = readExchange && new ExchangeReader(readExchange,this.#key)
       await session.select(this.model, this.reasoningEffort, purpose, !!reader)
       const {reply} = await session.turn(prompt, onUsage, reader)
@@ -800,7 +859,7 @@ class CodexProvider {
         session = launch(this.binary, this.root, this.#key, paths, this)
         this.#sessions.set(threadId, session)
         session.busy = true
-        await this.#initialize(session)
+        await session.initialize(this.research ? this.#key : undefined)
       }
       session.busy = true
       if (this.persistent) {
@@ -843,8 +902,16 @@ class CodexProvider {
   close() {
     for (const session of this.#sessions.values()) session.stop()
     this.#sessions.clear()
-    for (const threadId of this.#projects.keys()) this.discardProject(threadId)
     this.#key = null
+    const draining = []
+    for (const [threadId,session] of this.#projects) {
+      if (this.persistent && !session.closed && !this.#projectRuns.has(threadId)) {
+        // Flush the rollout and release its native writer lock before exit.
+        draining.push(session.finish().catch(() => session.stop()))
+      } else session.stop()
+    }
+    this.#projects.clear()
+    return Promise.all(draining)
   }
 }
 

@@ -54,6 +54,7 @@ test('persistent mode reopens the private studies root without accepting a forei
   first.close()
   const studies=path.join(env.TEAM_CODEX_ROOT,'studies')
   fs.mkdirSync(studies,{mode:0o700})
+  fs.mkdirSync(path.join(env.TEAM_CODEX_ROOT,'coordinators'),{mode:0o700})
   const again=createLiveProvider({...env,TEAM_CODEX_MAX_CONCURRENT:'2',TEAM_CODEX_RESERVE_USD:'0.01'})
   assert.equal(again.reserveUsd,0.01)
   assert.equal(again.maxConcurrent,2)

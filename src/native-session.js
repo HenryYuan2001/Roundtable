@@ -26,10 +26,12 @@ function directory(parent,name,create) {
   if (process.platform !== 'win32') check(info.uid === process.getuid() && !(info.mode & 0o077))
   return dir
 }
-function locations(root,room,base,create) {
+function locations(root,room,base,create,coordinator = false) {
   const family = base ? base.family : digest(room)
   check(typeof family === 'string' && /^[0-9a-f]{64}$/.test(family))
-  const studies = directory(root,'studies',create && !base)
+  // A coordinator never joins a research family, even by a supplied checkpoint.
+  if (coordinator) check(family === digest(room))
+  const studies = directory(root,coordinator ? 'coordinators' : 'studies',create && !base)
   // Keep room for native SQLite temporary files and dated rollout paths on
   // Windows. The full digest is still held in the private checkpoint.
   const dir = directory(studies,family.slice(0,40),create && !base)
@@ -37,9 +39,9 @@ function locations(root,room,base,create) {
   const cwd = directory(dir,digest(room).slice(0,40),create)
   return {family,home,cwd,scratch:studies}
 }
-function directories(root,room,base) {
+function directories(root,room,base,coordinator = false) {
   fs.mkdirSync(root,{recursive:true,mode:0o700})
-  return locations(root,room,base,true)
+  return locations(root,room,base,true,coordinator)
 }
 function hasSession(root,room,sessionId,base) {
   try {
@@ -71,15 +73,18 @@ function instructions(session) {
 }
 
 async function open(session, options) {
-  const {model,reasoningEffort,sessionId,source,nativeBase,providerId} = options
+  const {model,reasoningEffort,sessionId,source,nativeBase,providerId,coordinator} = options
   if (session.research) check(selected(options.environments))
+  if (coordinator) check(!session.research && !source && !options.environments)
   await session.checkCatalog([{model,efforts:[reasoningEffort]}])
   session.model = model
   session.reasoningEffort = reasoningEffort
   const common = {
     model,modelProvider:providerId,config:{model_reasoning_effort:reasoningEffort},
-    cwd:session.cwd,developerInstructions:instructions(session),sandbox:session.research?'workspace-write':'read-only',
-    approvalPolicy:'never',...(session.research?{useSearchMcp:false}:{})
+    cwd:session.cwd,sandbox:session.research?'workspace-write':'read-only',
+    approvalPolicy:'never',...(session.research||coordinator?{useSearchMcp:false}:{}),
+    ...(coordinator?{baseInstructions:coordinator.baseInstructions,developerInstructions:coordinator.developerInstructions}
+      :{developerInstructions:instructions(session)})
   }
   const before = []
   const result = sessionId
@@ -87,7 +92,8 @@ async function open(session, options) {
     : source ? await session.request('thread/fork',{...common,threadId:source.sessionId,
         lastTurnId:source.turnId,excludeTurns:true,ephemeral:false,
         ...(session.research?{deferGoalContinuation:true}:{})},before)
-      : await session.request('thread/start',{...common,ephemeral:false,environments:options.environments ?? [],allowProviderModelFallback:false},before)
+      : await session.request('thread/start',{...common,ephemeral:false,environments:options.environments ?? [],
+        allowProviderModelFallback:false,...(coordinator?{dynamicTools:coordinator.tools}:{})},before)
   session.checkProfile(result)
   session.checkProfile(result.thread)
   const id = result.thread.id
@@ -96,6 +102,9 @@ async function open(session, options) {
     result.sandbox?.type === (session.research?'workspaceWrite':'readOnly') && result.sandbox.networkAccess === false)
   if (sessionId) check(id === sessionId)
   if (source) check(id !== source.sessionId)
+  // The two dynamic tools are registered on start and restored by Codex on
+  // resume. Neither branch may attach a local or remote execution environment.
+  if (coordinator) check(Array.isArray(result.thread.environments) && result.thread.environments.length === 0)
   session.id = id
   if (session.research) {
     // Resume and fork RPCs cannot carry an environment selection. Rebind
@@ -252,4 +261,4 @@ async function run(session,options) {
   const {inputTokens,cachedInputTokens,outputTokens} = root.total
   return {sessionId:id,reply,nativeBase:{turnId:turn.id,family:session.paths.family,inputTokens,cachedInputTokens,outputTokens}}
 }
-module.exports = {directories,hasSession,run}
+module.exports = {directories,hasSession,open,verifyReplay,run}

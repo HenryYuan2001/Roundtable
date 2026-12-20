@@ -192,12 +192,18 @@ function discussions(ws,project,numbers) {
 // Native session continuity is primary. The supplement gives the model
 // current speaker labels, project-local reference numbers and older matches
 // even after compaction or a process restart.
-function sharedHistory(ws,project,{question='',member,speaker}={}) {
+function sharedHistory(ws,project,{question='',member,speaker,continuing=false}={}) {
   const n=discussionCount(ws,project)
   if (!n) return []
   const {query,requestedSpeaker,overview}=intent({question,member,speaker})
   const hits=discussionMatches(ws,project,question,query,16,n,requestedSpeaker)
   const numbers=new Set(hits)
+  if (continuing && question && !overview) {
+    // Codex already has the conversation. Supplement follow-ups with
+    // relevant matches and the last exchange for rebinding citation numbers.
+    numbers.add(n)
+    return discussions(ws,project,[...numbers])
+  }
   for (let i=n;i>Math.max(0,n-32);i--) numbers.add(i)
   if (n>32 && (overview || !query.length)) {
     // A newcomer should also see the opening discussion and milestones.
