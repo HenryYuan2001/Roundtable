@@ -88,7 +88,7 @@ function requestUrl(req,site){
   return url
 }
 
-function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,google=null,roster=demoMembers,publicOrigin=null,privateLibrary=null,legacyPlugin=false,fileSecrets=[]}={}){
+function createPilot({filename=':memory:',paired=false,provider,updates,limitUsd=null,google=null,roster=demoMembers,publicOrigin=null,privateLibrary=null,legacyPlugin=false,fileSecrets=[]}={}){
   const site=publicSite(publicOrigin)
   if(privateLibrary&&(site||google||paired||provider))throw new Error('Personal library requires a separate loopback-only launcher')
   if(privateLibrary&&(typeof privateLibrary.key!=='string'||!/^[0-9a-f]{64}$/.test(privateLibrary.key??'')||
@@ -360,17 +360,19 @@ function createPilot({filename=':memory:',paired=false,provider,limitUsd=null,go
         server.once('error',reject)
         server.listen(port,'127.0.0.1',()=>{
           server.off('error',reject)
+          updates?.start(workspace)
           resolve('http://127.0.0.1:'+server.address().port)
         })
       })
     },
     async close(){
+      updates?.stop()
       changed()
       for(const item of views.values())clearTimeout(item.timer)
       const done=new Promise(resolve=>server.close(resolve))
       server.closeAllConnections()
       workspace.close()
-      await Promise.all([done,provider?.close?.()])
+      await Promise.all([done,workspace.provider.close?.()])
     }
   }
 }
@@ -410,7 +412,11 @@ async function main(){
     }catch{/* No running demo. Start a fresh listener below. */}
   }
   mkdirSync(dir,{recursive:true,mode:0o700})
-  const provider=live?require('./src/lab-config').createLiveProvider({...process.env,TEAM_CODEX_DATA_DIR:dir}):undefined
+  const updates=live?await require('./src/codex-updates').openUpdates(dir,process.env.TEAM_CODEX_AUTO_UPDATE):undefined
+  if(updates&&process.env.TEAM_CODEX_SESSION_MODE!=='research')
+    throw new Error('Managed Codex updates require research mode')
+  const provider=live?require('./src/lab-config').createLiveProvider({...process.env,TEAM_CODEX_DATA_DIR:dir,
+    TEAM_CODEX_BINARY:updates?.binary??process.env.TEAM_CODEX_BINARY}):undefined
   const limitUsd=live?provider.limitUsd:process.env.TEAM_CODEX_LIMIT_USD===undefined?null:Number(process.env.TEAM_CODEX_LIMIT_USD)
   const roster=paired?invitationNames(process.env.TEAM_INVITE_NAMES):demoMembers
   const file=live?'lab-live.sqlite':google?'lab-google.sqlite':paired?'lab-invites.sqlite':'lab-demo.sqlite'
@@ -427,6 +433,7 @@ async function main(){
     if(provider)console.log('Default effort:',provider.reasoningEffort,'| Configured models:',provider.catalog.length,
       provider.persistent?'| Persistent native sessions':'| Single agent, text only','| Parallel studies:',provider.maxConcurrent)
     if(provider?.research)console.log('Research: native Linux executor | Web search:',provider.search)
+    if(updates)console.log('Codex updates:',updates.enabled?'stable':'off','| In use:',updates.state?.current.version??'configured installation')
     provider?.close()
     return
   }
@@ -435,7 +442,7 @@ async function main(){
   }
   const fileSecrets=[google?process.env.TEAM_GOOGLE_CLIENT_SECRET?.trim():null,
     provider?.research===true?process.env.TEAM_CODEX_API_KEY:null]
-  const app=createPilot({filename:join(dir,file),paired,limitUsd,google,roster,provider,publicOrigin:site?.origin,fileSecrets})
+  const app=createPilot({filename:join(dir,file),paired,limitUsd,google,roster,provider,updates,publicOrigin:site?.origin,fileSecrets})
   const upstream=await app.listen(port)
   const origin=site?.origin??upstream
   if(!live&&process.argv.includes('--preview')){

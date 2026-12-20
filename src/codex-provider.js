@@ -636,6 +636,17 @@ class CodexProvider {
     this.#key = apiKey
   }
 
+  // Revalidate the new installation without exporting the project key or
+  // sharing any live workers with the provider still serving the lab.
+  withBinary(binary) {
+    if (!this.research || !this.#key) throw new Error('An active research provider is required')
+    const candidate = new CodexProvider({ ...this, binary, apiKey: this.#key })
+    for (const setting of ['limitUsd', 'maxConcurrent', 'reserveUsd']) {
+      if (Object.hasOwn(this, setting)) candidate[setting] = this[setting]
+    }
+    return Object.freeze(candidate)
+  }
+
   async verifyCatalog() {
     if (!this.#key) throw new Error('Codex unavailable')
     let session, timer
@@ -899,19 +910,37 @@ class CodexProvider {
     }
   }
 
+  // Admission stays paused in the workspace until the swap or rollback.
+  // Retain this provider's credentials so it can resume its own checkpoints.
+  async flushCoordinators() {
+    if (!this.persistent || !this.#key) throw new Error('An active persistent provider is required')
+    if (this.#sessions.size || this.#projectRuns.size) throw new Error('Codex provider is busy')
+    await this.#drainProjects(true)
+  }
+
+  async #drainProjects(strict) {
+    const draining = []
+    let failed = false
+    for (const [threadId,session] of this.#projects) {
+      if (this.persistent && !session.closed && !this.#projectRuns.has(threadId)) {
+        // Flush the rollout and release its native writer lock before exit.
+        draining.push(session.finish().catch(() => { failed = true; session.stop() }))
+      } else {
+        failed = true
+        session.stop()
+      }
+    }
+    this.#projects.clear()
+    const results = await Promise.all(draining)
+    if (strict && failed) throw new Error('Unable to flush all native Coordinator sessions')
+    return results
+  }
+
   close() {
     for (const session of this.#sessions.values()) session.stop()
     this.#sessions.clear()
     this.#key = null
-    const draining = []
-    for (const [threadId,session] of this.#projects) {
-      if (this.persistent && !session.closed && !this.#projectRuns.has(threadId)) {
-        // Flush the rollout and release its native writer lock before exit.
-        draining.push(session.finish().catch(() => session.stop()))
-      } else session.stop()
-    }
-    this.#projects.clear()
-    return Promise.all(draining)
+    return this.#drainProjects(false)
   }
 }
 

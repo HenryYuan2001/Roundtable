@@ -55,7 +55,7 @@ Open **Project memory** in the coordinator to see your team's decisions alongsid
 
 Roundtable indexes completed research and shared discussions locally. Each project has one read-only coordinator. It can search earlier discussion by speaker or topic and look up the original research even after Codex compacts a long conversation.
 
-**New in 1.5** — In the research and persistent profiles, Codex saves the coordinator conversation and manages automatic compaction. After a restart the next question resumes the same native thread. There is no idle timeout or background model traffic to keep it alive.
+In the research and persistent profiles, Codex saves the coordinator conversation and manages automatic compaction. After a restart the next question resumes the same native thread. There is no idle timeout or background model traffic to keep it alive.
 
 Roundtable [tests the coordinator's permissions](deploy/README.md#coordinator-persistence-and-upgrade-checks-in-15) on startup and when the Codex executable changes. The check uses synthetic conversations on the server and requires no paid model calls. See [context and recovery](GUIDE.md#privacy-and-context) and the [historical 1.2–1.3 benchmark](docs/benchmark.md).
 
@@ -105,6 +105,8 @@ flowchart TD
 ## Deploy for a lab
 
 Start with the [deployment guide](deploy/README.md). One operator configures the server. Members sign in from a browser with their invited Google accounts. A desktop plugin is unnecessary.
+
+**New in 1.6** — Labs on Linux x64 can opt in to [automatic Codex updates](deploy/README.md#automatic-codex-updates). Roundtable checks the official stable release daily. Before switching, it tests whether the new version can continue a study and a compressed coordinator conversation created by the installed version. Checks run with simulated model responses. A failed check leaves the current version in use. A successful upgrade waits for active work to finish and keeps everyone signed in.
 
 | Mode | What the group can try | Model billing |
 | --- | --- | --- |

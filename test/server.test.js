@@ -337,6 +337,31 @@ test('a named demo member can join, post and return after a restart', async t =>
   assert.equal((await next.act(restored, post)).replay, true)
 })
 
+test('a provider switch preserves browser sessions and closes the active provider on shutdown',async t=>{
+  const start=fixture(t)
+  const first=fakeProvider(),second=fakeProvider()
+  second.close=t.mock.fn()
+  let workspace
+  const updates={start:ws=>{workspace=ws},stop:t.mock.fn()}
+  const api=await start({paired:true,provider:first,updates})
+  const token=await api.join('maya')
+  const cmd=action('ask','A new direction')
+  workspace.updating=true
+  await api.act(token,cmd,409)
+  await api.act(token,action('post','A note during the update'))
+  workspace.provider=second
+  workspace.updating=false
+  await api.act(token,cmd)
+  const {room,turn}=await api.finished(token,cmd)
+  assert.equal(turn.status,'done')
+  assert.equal(room.posts.at(-1).body,'A note during the update')
+  assert.equal(first.calls.length,0)
+  assert.equal(second.calls.length,1)
+  await start()
+  assert.equal(updates.stop.mock.callCount(),1)
+  assert.equal(second.close.mock.callCount(),1)
+})
+
 test('a rejected startup policy check leaves reading and lab discussion available',async t=>{
   const provider=fakeProvider()
   provider.persistent=true

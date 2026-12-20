@@ -17,6 +17,7 @@ sudo install -d -m 0755 /opt/team-codex /opt/team-codex/examples /opt/team-codex
 sudo cp -R src node_modules /opt/team-codex/
 sudo install -m 0644 server.js index.html package.json package-lock.json LICENSE THIRD_PARTY.md /opt/team-codex/
 sudo install -m 0644 deploy/usage.js /opt/team-codex/deploy/
+sudo install -D -m 0644 test/research-native.test.js /opt/team-codex/test/research-native.test.js
 sudo install -m 0644 examples/Cycle-Study.ipynb /opt/team-codex/examples/
 sudo chmod -R u=rwX,go=rX /opt/team-codex
 sudo install -d -o root -g root -m 0700 /etc/team-codex
@@ -110,6 +111,27 @@ After successful completion, the executor exits before the server validates and 
 
 To return to the pilot, stop the service, move the live override outside the drop-in folder to a safe location and comment out all paid settings in the private environment file. Reload systemd and start the service. This switches databases and preserves the live history.
 
+## Automatic Codex updates
+
+Version 1.6 adds optional stable CLI updates for an unprivileged Linux x64 service in live `research` mode. The default is `TEAM_CODEX_AUTO_UPDATE=off`. The initial installation above stays in place. This feature leaves Roundtable itself, desktop apps, models, prices, budget limits and OS packages under operator control.
+
+1. Deploy the matching server, `src/` and `test/research-native.test.js` from this release. On an existing VM, include the test installation command from the first section. Keep the code and test file owned by root. Back up the complete lab state before enabling updates.
+2. Use Node 24 and an up-to-date npm with [package signature verification](https://docs.npmjs.com/viewing-package-provenance/), installed side by side (tested with npm 11). The lab service needs HTTPS access to the public npm registry and its verification services. The installer uses a clean environment without user credentials, inherited proxy settings or install scripts. Allow room for two retained bundles, a candidate and its temporary npm cache on the private data volume. The volume must permit execution.
+3. When the lab is idle, set `TEAM_CODEX_AUTO_UPDATE=stable` in `/etc/team-codex/lab.env` and restart the service once. Keep the original `TEAM_CODEX_BINARY` configured. To stop future downloads, set the option back to `off` and restart during an idle period. This keeps the last accepted release.
+
+The server checks one minute after startup and then daily. A busy lab delays the check by five minutes. There is no second service or browser-side updater. Inspect the service journal with `sudo journalctl -u team-codex.service` for upgrades and rejection stages.
+
+| Stage | What Roundtable verifies |
+| --- | --- |
+| Download | A newer stable version of `@openai/codex` from the public npm registry, the matching Linux package's integrity and registry signature, the four expected native files and the actual CLI version. |
+| Compatibility | The previous CLI creates a synthetic study and a compacted coordinator thread. The candidate resumes both. The Linux test checks isolation, Python, review agents, file history, search events, tool restrictions and usage deltas. An absent, skipped or failed test rejects the candidate. |
+| Lab settings | The candidate must accept the configured model catalog and reasoning levels and pass the coordinator's read-only checks. The tests use disposable sessions, local responses and synthetic credentials. They cannot confirm the lab's paid API entitlements. |
+| Activation | The server waits for active runs, briefly gates new model requests, flushes idle native workers and atomically records the selected bundle. The browser connections and lab database stay open. |
+
+A failed check keeps the old version serving requests. The next scheduled check tries again. If the same version keeps failing, inspect the journal and run the [Linux test](../test/research-native.test.js) on a test host with `TEAM_CODEX_PREVIOUS_CLI` pointing to the installed executable and `TEAM_CODEX_TEST_CLI` pointing to the candidate.
+
+Include the entire `TEAM_CODEX_DATA_DIR/codex-updates/` directory in the same protected backup as the database, snapshots and native histories. It contains `active.json`, the current bundle and up to one previous managed bundle. Startup verifies the selected files. If the selection or bundle is damaged, restore a consistent backup. After a successful switch, the new CLI can write a newer history format. Roundtable never automatically downgrades live data or overwrites research to recover from a later failure.
+
 ## Verify the browser workflow
 
 1. In the offline Google pilot, sign in on two devices using different invited accounts. Open one study. Check names, discussion, draft retention, shared progress and a follow-up. Import a selected synthetic exchange and confirm excluded text stays local.
@@ -139,7 +161,7 @@ Each project serializes its briefs and questions on one read-only Codex App Serv
 
 With `TEAM_CODEX_SESSION_MODE=research` or `persistent`, Codex saves each project's thread in its own private home. Allow memory for one worker per project used since startup. Healthy workers stay open without idle timers or model keepalives. After a worker exits, the next request uses native `thread/resume` with the saved ID and Codex's compaction history. Roundtable verifies the last completed turn and tracks usage deltas. It no longer injects a hand-built transcript. The legacy `ephemeral` profile keeps only an in-memory thread and relies on the shared project index after a restart.
 
-**Before a Codex upgrade**, stop the service, back up the state, verify the bundle and run the Linux integration test above. The installer pins Codex 0.179.0. Roundtable does not download or install upgrades automatically. Restart the service to replace all running workers.
+**For manual installations**, stop the service, back up the state, verify the bundle and run the Linux integration test above. The initial installer pins Codex 0.179.0. If you have enabled [automatic Codex updates](#automatic-codex-updates), the last accepted managed bundle takes precedence over this initial installation.
 
 In both persistent profiles the server [checks the executable and bundled model](../src/coordinator-policy.js) at startup and before each coordinator turn. An executable change or a different model or reasoning setting requires a fresh [loopback test](../src/coordinator-probe.js) before a project prompt can be sent. The test uses a temporary home, synthetic credentials and local responses. It checks the read-only sandbox and empty execution environment on start and resume. It verifies both allowed tools against the model request and challenges patching, command execution and agent creation. No lab data or paid requests are needed.
 

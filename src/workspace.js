@@ -418,6 +418,7 @@ class Workspace {
     return {id,replay:false}
   }
   checkRun(key){
+    if(this.updating)refuse('Codex is switching versions. Your draft is saved in this tab. Try again in a moment.',409)
     const {paused,reached,reserveBlocked,maxParallel}=this.policy()
     if(paused||reached)refuse('New requests are paused. Lab discussion is still available.',409)
     if(this.running.has(key))refuse('A reply is in progress. Your draft is saved in this tab.',409)

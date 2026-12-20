@@ -11,8 +11,11 @@ const {createLiveProvider}=require('../src/lab-config')
 const {coordinatorReadTool}=require('../src/codex-provider')
 
 const binary=process.env.TEAM_CODEX_TEST_CLI && fs.realpathSync.native(process.env.TEAM_CODEX_TEST_CLI)
+// A single bundle exercises restart. With two bundles the previous CLI writes
+// real native state and the candidate must reopen it without replaying text.
+const previous=binary && fs.realpathSync.native(process.env.TEAM_CODEX_PREVIOUS_CLI || binary)
 test('native Codex retains the read-only project coordinator and isolates research, search and forks',
- {timeout:180000,skip:!binary || process.platform!=='linux'},async t=>{
+ {timeout:300000,skip:!binary || process.platform!=='linux'},async t=>{
  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'test-research-'))
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
  const fake='offline-credential-test-unique-4141919'
@@ -114,11 +117,11 @@ t.after(()=>{server.closeAllConnections();server.close()})
 const origin='http://127.0.0.1:'+server.address().port
 const spawn=cp.spawn
 const scratch=[]
-const coordinatorHomes=[]
+const coordinatorWorkers=[]
 let simulateDrift=true,driftChecks=0
 t.mock.method(cp,'spawn',(bin,args,opts)=>{
   assert.ok(!JSON.stringify({args,env:opts.env}).includes(fake))
-  if(bin===binary){
+  if(bin===binary || bin===previous){
     if(args[0]!=='app-server')return spawn(bin,args,opts)
     // The upgrade check has its own offline endpoint. Simulate an added
     // tool on the first check without changing the installed Codex bundle.
@@ -126,12 +129,13 @@ t.mock.method(cp,'spawn',(bin,args,opts)=>{
     if(target){
       assert.match(target,/^openai_base_url="http:\/\/127\.0\.0\.1:/)
       if(simulateDrift){
+        assert.equal(bin,binary)
         args.push('-c','features.goals=true')
         driftChecks++
       }
       return spawn(bin,args,opts)
     }
-    if(opts.env.CODEX_EXEC_SERVER_URL==='none')coordinatorHomes.push(opts.env.CODEX_HOME)
+    if(opts.env.CODEX_EXEC_SERVER_URL==='none')coordinatorWorkers.push({bin,home:opts.env.CODEX_HOME})
     args.push('-c','openai_base_url="'+origin+'/v1"','-c','chatgpt_base_url="'+origin+'/chatgpt"')
     Object.assign(opts.env,{OPENAI_BASE_URL:origin+'/v1',HTTP_PROXY:origin,HTTPS_PROXY:origin,
         ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost'})
@@ -142,7 +146,8 @@ t.mock.method(cp,'spawn',(bin,args,opts)=>{
   return spawn(bin,args,opts)
 })
 const settings={
-  TEAM_CODEX_MODEL:'gpt-6.3-astra',TEAM_CODEX_REASONING_EFFORT:'high',
+  TEAM_CODEX_MODEL:process.env.TEAM_CODEX_TEST_MODEL??'gpt-6.3-astra',
+  TEAM_CODEX_REASONING_EFFORT:process.env.TEAM_CODEX_TEST_EFFORT??'high',
   TEAM_CODEX_INPUT_USD_PER_MILLION:'1',TEAM_CODEX_CACHED_USD_PER_MILLION:'0.5',
   TEAM_CODEX_OUTPUT_USD_PER_MILLION:'1',TEAM_CODEX_LIMIT_USD:'1',
   TEAM_CODEX_SESSION_MODE:'research',TEAM_CODEX_WEB_SEARCH:'live',TEAM_CODEX_SEARCH_USD_PER_CALL:'0.01',
@@ -157,8 +162,8 @@ const first=files.upload(null,'input.csv',Buffer.from('node\n1\n2\n'))
 const command=cmd=>({custom:'text(await tools.exec_command('+JSON.stringify({cmd,login:false,yield_time_ms:15000})+'))'})
 const common={threadId:'one',actor:'Amy',question:'Run the analysis',projectFiles:files,
   fileSnapshot:first,onUsage:c=>charges.push(c),onProgress:p=>progress.push(p.progress)}
-async function ask(options={}) {
-  try { return await provider.reply({...common,...options}) }
+async function ask(options={},client=provider) {
+  try { return await client.reply({...common,...options}) }
   finally { if(failure)throw failure }
 }
 // No live worker or research prompt can reach the lab model until all
@@ -166,12 +171,15 @@ async function ask(options={}) {
 await assert.rejects(provider.projectTurn({threadId:'coordinator:drift',prompt:'Keep this local.',
   onUsage:()=>{},readExchange:()=>({}),searchProject:()=>({})}),{code:'COORDINATOR_UNVERIFIED'})
 assert.ok(driftChecks>0)
-assert.deepEqual(coordinatorHomes,[])
+assert.deepEqual(coordinatorWorkers,[])
 assert.equal(seq,0)
 simulateDrift=false
 assert.equal(await provider.verifyCoordinator(),true)
 assert.equal(seq,0)
 assert.equal(await provider.verifyCatalog(),true)
+const writer=createLiveProvider({...settings,TEAM_CODEX_BINARY:previous})
+t.after(()=>writer.close())
+assert.equal(await writer.verifyCoordinator(),true)
 queue.push(command(`python3 - <<'PY'
 from pathlib import Path
 import os, socket
@@ -201,7 +209,7 @@ PY`),
 {custom:'image(await tools.view_image({path:"/workspace/chart.png"}))',
  check:txt=>assert.ok(txt.includes('Mock literature result'))},
 {text:'Done.',check:txt=>assert.ok(txt.includes('data:image/'),txt.slice(-350))})
-const a=await ask()
+const a=await ask({},writer)
 assert.equal(searches,1)
 assert.equal(charges.at(-1).searchCalls,1)
 assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
@@ -274,8 +282,6 @@ assert.equal(scratch.length,workers)
 assert.equal(searches,1)
 // A second member sees the first member's exact native turn. Only the two
 // scoped lookups exist, including on the automatic compaction request.
-const live=createLiveProvider(settings)
-t.after(()=>live.close())
 const updates=[],costs=[]
 const shared={threadId:'coordinator:project-one',onUsage:u=>costs.push(u),
   onProgress:p=>updates.push(p.progress),readExchange:()=>({part:'shared-page'}),
@@ -293,7 +299,7 @@ async function project(p,checkpoint,prompt,options) {
   finally{checkingProject=false;if(failure)throw failure}
 }
 queue.push({text:'First shared reply.'})
-const amy=await project(live,null,'Amy, Member 1, first-shared-question',{
+const amy=await project(writer,null,'Amy, Member 1, first-shared-question',{
   readExchange:()=>({part:'stale-page'}),searchProject:()=>({research:[]})
 })
 const prior=seq
@@ -306,7 +312,7 @@ queue.push({...search,check:txt=>{
 // Reporting an oversized context triggers Codex's default compaction
 // threshold before the next turn. No threshold override or manual compact.
 {text:'Second shared reply [1].',inputTokens:5000000,check:txt=>assert.match(txt,/shared-page/)})
-const ben=await project(live,amy,'Ben, Member 2, second-shared-question')
+const ben=await project(writer,amy,'Ben, Member 2, second-shared-question')
 assert.equal(ben.sessionId,amy.sessionId)
 assert.deepEqual(costs.at(-1),{inputTokens:5000203+prior*2,cachedInputTokens:0,outputTokens:36+prior*3})
 assert.equal(ben.nativeBase.inputTokens,amy.nativeBase.inputTokens+costs.at(-1).inputTokens)
@@ -316,14 +322,15 @@ queue.push({compact:true,check:txt=>{
   assert.match(txt,/mock-compaction-item/)
   assert.match(txt,/brief-for-newcomer/)
 }})
-const brief=await project(live,ben,'brief-for-newcomer')
+const brief=await project(writer,ben,'brief-for-newcomer')
 assert.equal(brief.sessionId,amy.sessionId)
 assert.ok(updates.some(p=>p.startsWith('Compacting')))
 // The native service reports thread totals. Charge the observed delta,
 // never the previous turn's usage or an estimate of hidden service calls.
 assert.equal(costs.at(-1).inputTokens,brief.nativeBase.inputTokens-ben.nativeBase.inputTokens)
-assert.equal(coordinatorHomes.length,1)
-await live.close()
+assert.equal(coordinatorWorkers.length,1)
+assert.equal(coordinatorWorkers[0].bin,previous)
+await writer.close()
 // Reopen the native rollout from disk with only its ID and checkpoint.
 // A text replay would lose the native compaction item. Tool callbacks
 // must be rebound to the new request and billing must start at the checkpoint.
@@ -343,16 +350,29 @@ const restored=await project(fresh,{sessionId:brief.sessionId,nativeBase:brief.n
 assert.equal(restored.sessionId,brief.sessionId)
 assert.notEqual(restored.nativeBase.turnId,brief.nativeBase.turnId)
 assert.equal(restored.reply,'Resumed.')
-assert.deepEqual(coordinatorHomes,[coordinatorHomes[0],coordinatorHomes[0]])
+assert.equal(coordinatorWorkers.length,2)
+assert.deepEqual(coordinatorWorkers[1],{bin:binary,home:coordinatorWorkers[0].home})
 assert.deepEqual(costs.at(-1),{inputTokens:3*(99+seq),cachedInputTokens:0,outputTokens:3*(9+seq)})
 assert.equal(restored.nativeBase.inputTokens,brief.nativeBase.inputTokens+costs.at(-1).inputTokens)
+assert.equal(restored.nativeBase.outputTokens,brief.nativeBase.outputTokens+costs.at(-1).outputTokens)
+// A stale pre-upgrade checkpoint must never replace a newer completed turn.
+const afterResume=seq
+await assert.rejects(project(fresh,brief,'Stale checkpoint'),{code:'COORDINATOR_SESSION_UNAVAILABLE'})
+assert.equal(seq,afterResume)
 await fresh.close()
 assert.equal(scratch.length,workers)
 assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
-queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange|search_project|shared-question|After restart/)
+queue[0].check=txt=>{
+  assert.match(txt,/Run the analysis/)
+  assert.match(txt,/analysis-completed/)
+  assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary|private-follow-up|cited exchange|source-page-|read_exchange|search_project|shared-question|After restart/)
+}
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
 assert.equal(b.sessionId,a.sessionId)
+assert.notEqual(b.nativeBase.turnId,a.nativeBase.turnId)
+assert.equal(b.nativeBase.inputTokens,a.nativeBase.inputTokens+charges.at(-1).inputTokens)
+assert.equal(b.nativeBase.outputTokens,a.nativeBase.outputTokens+charges.at(-1).outputTokens)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')
 assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
 queue.push(command('test $(cat result.txt) = 3 && echo 8 > result.txt'),
@@ -373,9 +393,11 @@ await assert.rejects(ask({threadId:'cancelled',fileSnapshot:a.fileSnapshot,signa
 assert.ok(stop.signal.aborted)
 assert.equal(files.download(a.fileSnapshot,'result.txt').toString(),'3')
 assert.ok(scratch.every(dir=>!fs.existsSync(dir)))
+await provider.close()
 for (const name of fs.readdirSync(root,{recursive:true})){
   assert.notEqual(path.basename(name),'auth.json')
   const file=path.join(root,name)
   if(fs.lstatSync(file).isFile())assert.ok(!fs.readFileSync(file).includes(fake))
 }
+console.log('ROUNDTABLE_NATIVE_USABLE')
 })

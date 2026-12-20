@@ -721,10 +721,90 @@ const projectInput={
   readExchange:()=>({part:'snippet'}),searchProject:()=>({research:[],discussion:[]})
 }
 
-function durableProject(t,modify){
+function durableProject(t,modify,overrides){
   const verified=t.mock.method(policy,'verify',async()=>JSON.stringify({models:[{slug:'test-model'}]}))
-  return {...fixture(t,modify,{persistent:true}),verified}
+  return {...fixture(t,modify,{persistent:true,...overrides}),verified}
 }
+
+test('a research upgrade preserves lab settings while checking the new binary without the lab key', async t => {
+  const environment = require('../src/research-environment')
+  const installed = t.mock.method(environment, 'installation', () => ({}))
+  t.mock.method(environment, 'withEnvironment', (_binary,_session,_files,_snapshot,task) => task())
+  const {provider,calls,requests,verified} = durableProject(t,undefined,{
+    research:true, catalog:catalog(), search:'cached', searchUsd:0.03
+  })
+  Object.freeze(Object.assign(provider,{limitUsd:200, maxConcurrent:3, reserveUsd:15}))
+  const binary = path.join(provider.root,'next-codex')
+  const candidate = provider.withBinary(binary)
+  assert.ok(Object.isFrozen(candidate))
+  assert.deepEqual({...candidate},{...provider,binary})
+  assert.notEqual(candidate.catalog,provider.catalog)
+  assert.ok(!JSON.stringify(candidate).includes(secret))
+  assert.equal(installed.mock.calls.at(-1).arguments[0],binary)
+  assert.equal(calls.length,0)
+  await candidate.verifyCatalog()
+  await candidate.verifyCoordinator()
+  assert.equal(verified.mock.calls.at(-1).arguments[0],binary)
+  assert.equal(calls[0].binary,binary)
+  assert.deepEqual(requests.map(r=>r.method),['initialize','initialized','model/list'])
+  assert.ok(!JSON.stringify([calls[0].options,calls[0].args,requests]).includes(secret))
+
+  const first = await provider.projectTurn(projectInput)
+  await candidate.flushCoordinators()
+  assert.equal(calls.at(-1).child.stdin.writableEnded,false)
+  await provider.flushCoordinators()
+  await provider.close()
+  assert.throws(()=>provider.withBinary(binary),/active research/)
+  const resumed = await candidate.projectTurn({...projectInput,...first})
+  assert.equal(resumed.sessionId,first.sessionId)
+  assert.equal(calls.at(-1).binary,binary)
+  assert.deepEqual(requests.filter(r=>r.method==='account/login/start').map(r=>r.params.apiKey),[secret,secret])
+  await candidate.close()
+})
+
+test('a flush rejects active work and leaves idle workers intact until all turns finish', async t => {
+  const {provider,calls,requests} = durableProject(t)
+  assert.throws(()=>provider.withBinary(provider.binary),/active research/)
+  const first = await provider.projectTurn(projectInput)
+  const beta = {...projectInput, threadId:'coordinator:beta'}
+  const active = provider.projectTurn(beta)
+  await assert.rejects(provider.flushCoordinators(),/busy/)
+  const second = await active
+  const summary = provider.summarize({prompt:'Brief',onUsage:()=>{}})
+  await assert.rejects(provider.flushCoordinators(),/busy/)
+  await summary
+  for (const {child} of calls.slice(0,2)) assert.equal(child.stdin.writableEnded,false)
+  await provider.flushCoordinators()
+  for (const {child} of calls.slice(0,2)) {
+    assert.ok(child.stdin.writableEnded)
+    assert.ok(!child.killed)
+  }
+  await provider.projectTurn({...projectInput,...first})
+  await provider.projectTurn({...beta,...second})
+  assert.deepEqual(requests.filter(r=>r.method==='thread/resume').map(r=>r.params.threadId),
+    [first.sessionId,second.sessionId])
+})
+
+test('a failed native flush waits for other workers and allows rollback on the old provider', async t => {
+  const {provider,calls,requests} = durableProject(t)
+  const first = await provider.projectTurn(projectInput)
+  await provider.projectTurn({...projectInput,threadId:'coordinator:beta'})
+  const [bad,slow] = calls.map(call=>call.child)
+  bad.stdin.removeAllListeners('finish')
+  bad.stdin.once('finish',()=>bad.emit('close',1,null))
+  slow.stdin.removeAllListeners('finish')
+  let drained = false
+  slow.stdin.once('finish',()=>setImmediate(()=>{
+    drained = true
+    slow.emit('close',0,null)
+  }))
+  await assert.rejects(provider.flushCoordinators(),/Unable to flush/)
+  assert.ok(drained)
+  const next = await provider.projectTurn({...projectInput,...first})
+  assert.equal(next.sessionId,first.sessionId)
+  assert.equal(requests.find(r=>r.method==='thread/resume').params.threadId,first.sessionId)
+  await provider.flushCoordinators()
+})
 
 test('Coordinator checkpoints are bound to one project and one native turn', async t => {
   const {provider,calls,requests}=durableProject(t)

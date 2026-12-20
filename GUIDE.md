@@ -45,6 +45,8 @@ In live mode, questions and briefs use the same isolated, read-only Codex thread
 
 You can close your browser and return days later. There is no idle timeout. Keeping the coordinator open makes no model calls. In the `research` and `persistent` profiles, the next question or brief after a server restart resumes the same native Codex thread, including the compaction records Codex saved. The legacy `ephemeral` profile starts a new thread after a restart and can still search the project.
 
+If your lab enables [automatic Codex updates](deploy/README.md#automatic-codex-updates), an upgrade waits for open requests to finish. Team discussion stays available. If you try to start work during the brief switch, your draft stays in the tab. Submit it again when the switch finishes. The update keeps your sign-in, lab model choices and budget settings.
+
 **Upgrading from 1.4** — Earlier coordinator threads lived only in memory. Your first new question or brief starts a durable conversation in the two persistent profiles. Shared discussions, authors, briefs, notes and citations stay available. Personal archives stay private.
 
 If you see **Coordinator offline**, you can still read the discussion and saved briefs. Ask the lab operator to [check permissions and session recovery](deploy/README.md#coordinator-persistence-and-upgrade-checks-in-15). Roundtable pauses new coordinator requests if it cannot verify read-only access or resume the saved conversation safely.
