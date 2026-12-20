@@ -1,0 +1,186 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
+const { setImmediate: tick } = require('node:timers/promises')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { Workspace } = require('../src/workspace')
+const { review } = require('../deploy/usage')
+
+const room = (ws, id = 'cycle', who = 'maya') => ws.state(who, id).rooms.find(r => r.id === id)
+const recap = (room = 'cycle') => ({ id: randomUUID(), room, kind: 'summary' })
+const ask = body => ({ id: randomUUID(), room: 'cycle', kind: 'ask', body })
+const usage = n => ({ inputTokens: n, cachedInputTokens: 0, outputTokens: 100 })
+
+function fixture(t, limit = 10) {
+  const dir = mkdtempSync(join(tmpdir(), 'roundtable-summary-'))
+  let active
+  const prompts = [], questions = []
+  const provider = {
+    model: 'test-model', requiresBudget: true, research: true, rates: {input: 1, cached: 0.5, output: 2},
+    async reply(input) {
+      questions.push(input)
+      input.onUsage(usage(1000))
+      return { reply: 'Result for ' + input.question, sessionId: 'private-session' }
+    },
+    summarize(input) {
+      const completion = Promise.withResolvers()
+      prompts.push({ input, ...completion })
+      return completion.promise
+    }
+  }
+  function open() {
+    active?.close()
+    return active = new Workspace(join(dir, 'lab-live.sqlite'), () => {}, provider, limit)
+  }
+  t.after(() => {
+    active?.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { ws: open(), prompts, questions, provider, dir, open, close() { active.close(); active = null } }
+}
+
+test('a handoff is shared, cached, metered once and isolated from native session, posts and files', async t => {
+  const { ws, prompts, questions, open } = fixture(t)
+  const post = body => ({ ...ask(body), kind: 'post' })
+  const selected = post('Use a weighted graph')
+  ws.command('jordan', selected)
+  ws.command('alex', post('UNQUOTED'))
+  ws.uploadFile('maya', 'cycle', 'data.csv', Buffer.from('FILE_BYTES'))
+  ws.command('maya', { ...ask('Calculate diameters'), refs: [selected.id] })
+  await tick()
+  const before = room(ws)
+  const cmd = recap()
+  assert.equal(ws.command('alex', cmd).replay, false)
+  assert.equal(ws.command('alex', cmd).replay, true)
+  assert.throws(() => ws.command('jordan', recap()), {status:409})
+  assert.throws(() => ws.command('alex', ask('Competing')), {status:409})
+  assert.throws(() => ws.stop('jordan', cmd.id), {status:403})
+  const running = room(ws)
+  assert.equal(running.environment, 'sleeping')
+  assert.equal(running.busy, true)
+  assert.deepEqual(running.summary, { status:'running', actor:'alex', id:cmd.id, attemptUsd:0 })
+  assert.equal(prompts.length, 1)
+  const { input, resolve } = prompts[0]
+  assert.deepEqual(Object.keys(input).sort(), ['onUsage','prompt','signal'])
+  assert.match(input.prompt, /Maya Chen/)
+  assert.match(input.prompt, /Result for Calculate diameters/)
+  assert.match(input.prompt, /Jordan Lee/)
+  assert.match(input.prompt, /Use a weighted graph/)
+  assert.doesNotMatch(input.prompt, /FILE_BYTES|data\.csv|private-session|UNQUOTED/)
+  assert.ok(!input.prompt.includes(selected.id))
+  input.onUsage(usage(1200))
+  input.onUsage(usage(1200))
+  assert.equal(room(ws).summary.attemptUsd, 0.0014)
+  input.onUsage(usage(1500))
+  resolve({ reply: 'Shared finding [1]', sessionId:'ignore', fileSnapshot:'ignore' })
+  await tick()
+  const after = room(ws, 'cycle', 'jordan')
+  assert.equal(after.summary.status, 'ready')
+  assert.equal(after.summary.by, 'alex')
+  assert.equal(after.summary.count, 1)
+  assert.equal(after.summary.model, 'test-model')
+  assert.equal(after.summary.text, 'Shared finding [1]')
+  assert.equal(after.summary.partial, false)
+  assert.equal(after.summary.attemptUsd, 0.0017)
+  for (const key of ['turns','posts','activity','updated','revisionFiles']) assert.deepEqual(after[key], before[key])
+  assert.deepEqual(after.costs, { group:0.0029, thread:0.0029, member:0, turn:0.0012 })
+  assert.equal(room(ws, 'cycle', 'alex').costs.member, 0.0017)
+  const reopened = open()
+  assert.deepEqual(room(reopened).summary, after.summary)
+  reopened.command('alex', post('Another note'))
+  const cached = recap()
+  assert.ok(reopened.command('jordan', cached).replay)
+  reopened.command('jordan', ask('Next'))
+  await tick()
+  assert.equal(questions[1].sessionId, 'private-session')
+  assert.doesNotMatch(JSON.stringify(questions[1].history), /Shared finding/)
+  assert.equal(room(reopened).summary.status, 'stale')
+  assert.ok(reopened.command('jordan', cached).replay)
+  assert.equal(prompts.length, 1)
+  assert.equal(room(reopened).costs.group, 0.0041)
+  assert.equal(room(reopened).costs.turn, 0.0012)
+})
+
+test('only completed exchanges in the selected fork enter the handoff, including shared imports', async t => {
+  const { ws, prompts } = fixture(t)
+  const imported = randomUUID(), fork = randomUUID()
+  ws.command('maya', {kind:'import', id:imported, body:'Notes', source:'ChatGPT',
+    turns:[{body:'First question',reply:'Imported result'}, {body:'Excluded followup',reply:'Wrong branch'}]})
+  const point = room(ws, imported).turns[0].id
+  ws.command('alex', {kind:'fork', room:imported, id:fork, point})
+  ws.command('alex', {...ask('Independent question'), room:fork})
+  await tick()
+  ws.command('alex', recap(fork))
+  const { input, resolve } = prompts[0]
+  for(const text of ['Maya Chen','ChatGPT','Imported result','Alex Rivera','Independent question']) assert.ok(input.prompt.includes(text))
+  assert.doesNotMatch(input.prompt, /Wrong branch|Excluded followup/)
+  resolve({reply:'The branch diverged [2]'})
+  await tick()
+  assert.equal(room(ws, fork).summary.count, 2)
+  assert.equal(room(ws, imported).summary, undefined)
+  assert.doesNotMatch(JSON.stringify(ws.state('alex', imported)), /branch diverged/)
+})
+
+test('an unsuccessful refresh retains the last handoff and pauses live runs for review', async t => {
+  const { ws, prompts, close, dir } = fixture(t)
+  ws.command('maya', ask('First'))
+  await tick()
+  ws.command('maya', recap())
+  prompts[0].resolve({reply:'Prior findings [1]'})
+  await tick()
+  ws.command('alex', ask('Second'))
+  await tick()
+  const cmd = recap()
+  ws.command('alex', cmd)
+  assert.equal(room(ws).summary.text,'Prior findings [1]')
+  ws.stop('alex',cmd.id)
+  prompts[1].input.onUsage(usage(1e6))
+  prompts[1].resolve({reply:'Too late'})
+  await tick()
+  assert.equal(room(ws).summary.status,'stopped')
+  assert.equal(room(ws).summary.text,'Prior findings [1]')
+  assert.equal(room(ws).costs.group,0.0024)
+  assert.ok(ws.policy().paused)
+  assert.throws(()=>ws.command('alex',recap()),{status:409})
+  ws.pause(false)
+  ws.command('maya',recap())
+  prompts[2].reject(Error('private diagnostic'))
+  await tick()
+  assert.equal(room(ws).summary.status,'failed')
+  assert.equal(room(ws).summary.count,1)
+  assert.doesNotMatch(JSON.stringify(room(ws)),/private diagnostic/)
+  close()
+  assert.equal(review(dir).incompleteTurns,2)
+})
+
+test('an interrupted summary participates in restart recovery and cannot publish a late result', async t => {
+  const { ws, prompts, close, dir, open } = fixture(t)
+  ws.command('maya', ask('First'))
+  await tick()
+  ws.command('alex', recap())
+  close()
+  assert.throws(() => review(dir, 'resume-after-review'), /Unfinished/)
+  const reopened = open()
+  prompts[0].resolve({reply:'Too late'})
+  await tick()
+  assert.ok(reopened.policy().paused)
+  assert.deepEqual(room(reopened).summary, {status:'interrupted',attemptUsd:0})
+  assert.equal(room(reopened).turns.length, 1)
+})
+
+test('summary requests reject injected text, uninvited actors, empty threads and exhausted budgets', async t => {
+  const { ws, prompts } = fixture(t,0.001)
+  assert.throws(()=>ws.command('nobody',recap()),{status:403})
+  assert.throws(()=>ws.command('maya',recap('missing')),{status:404})
+  assert.throws(()=>ws.command('maya',recap()),/Complete a question/)
+  for(const extra of [{body:'Other'}, {refs:[]}, {model:'wrong'}, {actor:'alex'}, {point:'fake'}]){
+    assert.throws(()=>ws.command('maya',{...recap(),...extra}),{status:400})
+  }
+  ws.command('alex',ask('First'))
+  await tick()
+  assert.throws(()=>ws.command('maya',recap()),{status:409})
+  assert.equal(prompts.length,0)
+})

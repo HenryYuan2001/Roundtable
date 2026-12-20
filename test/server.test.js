@@ -293,6 +293,25 @@ test('three invited peers can contribute equally and none can change lab setting
   }
 })
 
+test('two browsers can share an offline summary without adding a chat or billing event', async t => {
+  const api = await fixture(t)()
+  const maya = await api.join('maya'), alex = await api.join('alex')
+  const body = { id:randomUUID(), room:'cycle', kind:'summary' }
+  await api.request('actions', {body, status:401})
+  await api.request('actions', {body, token:maya, from:'https://other.example', status:403})
+  const before = roomOf(await api.state(maya))
+  assert.equal(before.summary, undefined)
+  await api.act(maya, body)
+  const after = roomOf(await api.state(alex))
+  assert.equal(after.summary.status, 'ready')
+  assert.match(after.summary.text, /Maya Chen.*181\/66.*\[1\]/s)
+  assert.doesNotMatch(after.summary.text, /Try 10 nodes|Alex Rivera|Jordan Lee/)
+  assert.equal((await api.act(alex, {...body, id:randomUUID()})).replay, true)
+  assert.deepEqual(after.costs, zero)
+  assert.deepEqual(after.turns, before.turns)
+  assert.deepEqual(after.posts, before.posts)
+})
+
 test('a named demo member can join, post and return after a restart', async t => {
   const start = fixture(t, true)
   const api = await start()

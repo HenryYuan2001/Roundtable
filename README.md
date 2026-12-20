@@ -2,7 +2,7 @@
 
 **A shared research workspace for teams using the OpenAI Codex CLI.**
 
-[Try the demo](#try-the-demo) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MIT license](LICENSE)
+[Try the demo](#try-the-demo) · [Thread summaries](#catch-up-on-a-study) · [How it works](#how-it-works) · [User guide](GUIDE.md) · [Deploy for a lab](deploy/README.md) · [MITNC-1.0](LICENSE)
 
 A colleague asks Codex a question, runs an experiment, and shares a graph. You want to change one assumption. In Roundtable, you can open the original conversation, inspect the files, and ask the next question yourself. To explore a different idea, fork the study at the answer that inspired it.
 
@@ -33,6 +33,14 @@ The interesting result is the exception. On 10 nodes, a shortcut spanning four e
 ![Roundtable in dark mode showing a shared chart comparing shortcut spans on 10-node and 12-node cycles, with the underlying CSV and plotting script.](docs/files.png)
 
 *The plot was prepared from the demo CSVs and uploaded to Files. The demo calculator handles cycles of 6 to 40 nodes. General questions, Python execution, and model tools require a live server.*
+
+## Catch up on a study
+
+Suppose you join after Maya and Alex have tried both cycles. Open **Summary** in their thread to see who asked each question, what changed, and which result is worth checking. Click a numbered reference to jump straight to that exchange.
+
+![The Summary tab compares Maya's 12-node experiment with Alex's 10-node counterexample. Numbered references lead back to the original questions and results.](docs/summary.png)
+
+Choose **Generate summary** once for the entire lab. When someone gets a new answer, the previous summary stays available with an **Update summary** option. Reading a saved summary makes no model request. The demo above runs locally. In a live lab, each generation uses the lab's default model in a separate, tool-free Codex session. [What gets shared and billed](GUIDE.md#catch-up-with-summary).
 
 ## How it works
 
@@ -88,4 +96,6 @@ Contributions are welcome. Include a small, reproducible example and tests for b
 
 ## License and credits
 
-Roundtable is an independent project under the [MIT license](LICENSE). It is not affiliated with or endorsed by OpenAI. The interface adapts selected layout and style code from DeepSeek Harness. See [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md).
+Starting with 1.1, Roundtable's own work is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). It permits use, modification, redistribution and commercial use subject to the license conditions. Section 2 excludes Anthropic, PBC and the other parties it defines. The exclusion also applies to redistribution and derivative works. This restriction falls outside the [Open Source Definition, section 5](https://opensource.org/osd). See the [license template](https://github.com/the-shop/mitnc) for background.
+
+[Roundtable 1.0](https://github.com/HenryYuan2001/Roundtable/tree/5fbeb936f34618ee1fdd25ed18cfaa7c1d2da431) remains available under its [original MIT terms](docs/Roundtable-1.0-MIT.txt). The change does not withdraw previous grants or relicense third-party material. Roundtable is independent of OpenAI. The interface adapts selected layout and style code from DeepSeek Harness. See [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md).

@@ -43,7 +43,7 @@ PY`)
    if(!answer)throw Error('Unexpected model call')
    if(answer.name==='spawn_agent')reviewing=true
  }
- if (answer.check) answer.check(JSON.stringify(request.input))
+ if (answer.check) answer.check(JSON.stringify(request.input),request.tools)
  const usage={input_tokens:100+i,input_tokens_details:{cached_tokens:0},output_tokens:10+i,output_tokens_details:{reasoning_tokens:0},total_tokens:110+2*i}
 
  const response={id:'resp_local_'+i,object:'response',created_at:Math.floor(Date.now()/1000),model:request.model,status:'in_progress',output:[]}
@@ -178,7 +178,24 @@ assert.ok(progress.includes('Running a command in the project'))
 assert.ok(progress.includes('Searching the web'))
 assert.ok(progress.includes('Inspecting an image in the project'))
 assert.ok(scratch.every(dir=>!fs.existsSync(dir)))
+// Summaries never start the research executor, reuse the previous thread or
+// make the summary itself part of the next experiment's model context.
+const workers=scratch.length
+const summaryUsage=[]
+queue.push({text:'A separate summary [1].',check:(txt,tools)=>{
+  assert.match(txt,/summarize-only-this-exchange/)
+  assert.doesNotMatch(txt,/Run the analysis|result\.txt|analysis-completed/)
+  assert.deepEqual(tools??[],[])
+}})
+try{
+  const summary=await provider.summarize({prompt:'summarize-only-this-exchange',onUsage:u=>summaryUsage.push(u)})
+  assert.deepEqual(summary,{reply:'A separate summary [1].'})
+}finally{if(failure)throw failure}
+assert.ok(summaryUsage.at(-1)?.inputTokens>0)
+assert.equal(scratch.length,workers)
+assert.equal(searches,1)
 queue.push(command("test ! -e /tmp/transient && test $(cat result.txt) = 3 && echo 4 > result.txt"),{text:'Continued.'})
+queue[0].check=txt=>assert.doesNotMatch(txt,/summarize-only-this-exchange|A separate summary/)
 const b=await ask({actor:'Ben',sessionId:a.sessionId,nativeBase:a.nativeBase,fileSnapshot:a.fileSnapshot})
 assert.equal(b.sessionId,a.sessionId)
 assert.equal(files.download(b.fileSnapshot,'result.txt').toString().trim(),'4')

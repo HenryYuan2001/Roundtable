@@ -2,7 +2,7 @@
   "name": "team-codex-native",
   "version": "0.8.0",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../LICENSE",
   "description": "Build the standalone Team Codex MCP bridge for the desktop plugin.",
   "engines": {
     "node": ">=24"

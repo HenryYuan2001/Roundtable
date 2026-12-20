@@ -8,6 +8,7 @@ const { join,resolve } = require('node:path')
 const UsageLedger = require('./usage-ledger')
 const ProjectMeter = require('./cost-meter')
 const { demoReply } = require('./demo-provider')
+const { summaryPrompt, demoSummary } = require('./study-summary')
 const { ProjectFiles } = require('./project-files')
 
 const members = Object.freeze({maya:'Maya Chen',alex:'Alex Rivera',jordan:'Jordan Lee'})
@@ -152,6 +153,11 @@ class Workspace {
       );
       CREATE TABLE IF NOT EXISTS directory (actor TEXT PRIMARY KEY,name TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS room_messages ON messages(room,kind);
+      CREATE TABLE IF NOT EXISTS study_summaries (
+        room TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL REFERENCES messages(id),
+        text TEXT NOT NULL, exchanges INTEGER NOT NULL, partial INTEGER NOT NULL,
+        model TEXT NOT NULL, saved INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY REFERENCES messages(id), name TEXT NOT NULL, content TEXT NOT NULL
       );
@@ -292,11 +298,25 @@ class Workspace {
     return rows.filter(m=>m.status==='done').map(m=>({author:this.names[m.actor]||'Former member',
       body:m.body,quotes:JSON.parse(m.refs),reply:m.reply,...(m.source?{source:m.source}:{})}))
   }
+  // A summary request is a metered run, never a conversation turn. Keep
+  // the last successful handoff readable while its replacement is pending.
+  summaryState(room,count){
+    const latest=this.get("SELECT id,actor,status FROM messages WHERE room=? AND kind='summary' ORDER BY rowid DESC LIMIT 1",room)
+    if(!latest)return
+    const saved=this.get(`SELECT s.text,s.exchanges AS count,s.saved AS stamp,s.partial,s.model,m.actor AS "by"
+      FROM study_summaries s JOIN messages m ON s.message=m.id WHERE s.room=?`,room)
+    if(saved)saved.partial=!!saved.partial
+    const cost=this.provider.requiresBudget
+      ?{attemptUsd:this.ledger.summary({threadId:room,turnId:latest.id}).turn}:{}
+    if(latest.status==='running')return {...saved,...cost,...latest}
+    const status=latest.status==='done'?(saved?.count===count?'ready':'stale'):latest.status
+    return {...saved,...cost,status}
+  }
   state(actor,selected){
     const rooms=this.all(`SELECT t.id,t.title,t.author,t.parent,t.point,t.created,
       COALESCE(h.revision,0) AS revisionFiles,
       COALESCE(MAX(m.stamp),t.created) AS updated,COUNT(m.id) AS activity,MAX(x.source) AS source
-      FROM threads t LEFT JOIN messages m ON t.id=m.room LEFT JOIN imported x ON x.message=m.id
+      FROM threads t LEFT JOIN messages m ON t.id=m.room AND m.kind!='summary' LEFT JOIN imported x ON x.message=m.id
       LEFT JOIN project_heads h ON h.room=t.id
       GROUP BY t.id ORDER BY updated DESC,t.rowid DESC`)
     const current=rooms.some(r=>r.id===selected)?selected:(rooms.find(r=>r.id==='cycle')||rooms[0]).id
@@ -309,10 +329,12 @@ class Workspace {
       if(r.source==='Team Codex')r.source='Roundtable'
       const run=this.running.get(r.id)
       r.busy=!!run
-      if(this.#projects)r.environment=this.provider.research===true?(run?'active':'sleeping'):'demo'
+      if(this.#projects)r.environment=this.provider.research===true?(run&&!run.summary?'active':'sleeping'):'demo'
       else delete r.revisionFiles
       if(selected!==undefined&&r.id!==current)continue
       r.turns=this.transcript(r.id).map(populate)
+      const summary=this.summaryState(r.id,r.turns.filter(t=>t.status==='done').length)
+      if(summary)r.summary=summary
       r.posts=this.all("SELECT * FROM messages WHERE room=? AND kind='post' ORDER BY rowid",r.id).map(populate)
       const last=r.turns.at(-1)
       if(run&&!run.control.signal.aborted&&last?.id===run.id&&last.status==='running'){
@@ -391,7 +413,9 @@ class Workspace {
     if(typeof id!=='string'||!/^[a-zA-Z0-9-]{12,80}$/.test(id))refuse('Invalid request ID.')
     if(kind==='import')return this.importThread(actor,cmd)
     if(Object.keys(cmd).some(k=>!['id','kind','room','body','refs','point','model','reasoningEffort'].includes(k)))refuse('Unexpected field.')
-    if(!['create','post','ask','fork'].includes(kind)||typeof body!=='string'||body.length>(kind==='ask'?20000:2000))refuse('Invalid message.')
+    const summary=kind==='summary'
+    if(summary&&Object.keys(cmd).some(k=>!['id','kind','room'].includes(k)))refuse('Summaries use the shared conversation only.')
+    if(!['create','post','ask','fork','summary'].includes(kind)||typeof body!=='string'||body.length>(kind==='ask'?20000:2000))refuse('Invalid message.')
     if((kind==='fork')!==(point!==undefined))refuse('Select a completed turn to fork.')
     if(!Array.isArray(refs)||refs.length>10||refs.some(i=>typeof i!=='string')||new Set(refs).size!==refs.length)refuse('Invalid quotes.')
     if(kind!=='ask'&&refs.length)refuse('Only questions can include quotes.')
@@ -408,7 +432,7 @@ class Workspace {
     // after the lab changes its default model or retires a price card.
     const request=JSON.stringify(fields)
     if(this.checkReceipt(actor,id,request))return {id,replay:true}
-    const choice=kind==='ask'?selection(this.provider,cmd,explicit):null
+    const choice=kind==='ask'||summary?selection(this.provider,cmd,explicit):null
     const text=body.trim()
     let thread,quotes,prefix,nativeBase=null
     if(kind!=='create'){
@@ -424,15 +448,26 @@ class Workspace {
           try{this.provider.validateForkHistory(this.context(prefix))}
           catch{refuse('That fork is too long for the connected provider. Choose an earlier turn.',413)}
         }
+      }else if(summary){
+        // Completed exchanges are immutable and append-only, including a
+        // branch's inherited prefix. A second reader never pays for a cache hit.
+        const {count}=this.get(`SELECT (SELECT COUNT(*) FROM inherited WHERE thread=?) +
+          (SELECT COUNT(*) FROM messages WHERE room=? AND kind='ask' AND status='done') AS count`,room,room)
+        if(!count)refuse('Complete a question and answer before generating a summary.')
+        if(this.summaryState(room,count)?.status==='ready'){
+          this.run('INSERT INTO receipts VALUES(?,?,?)',id,actor,request)
+          return {id,replay:true}
+        }
+        if(this.provider.reply!==demo.reply&&typeof this.provider.summarize!=='function')refuse('This model provider cannot generate summaries.',503)
       }else if(!text&&!refs.length)refuse('Enter a message first.')
-      if(kind==='ask'){
+      if(kind==='ask'||summary){
         const {paused,reached,reserveBlocked,maxParallel}=this.policy()
         if(paused||reached)refuse('New requests are paused. Lab discussion is still available.',409)
         if(this.running.has(room))refuse('A reply is in progress. Your draft is saved in this tab.',409)
         if(maxParallel&&this.running.size>=maxParallel)refuse('Wait for an active lab run to finish. Your draft is saved in this tab.',409)
         if(reserveBlocked)refuse('The remaining lab budget cannot cover another reservation. Discussion is still available.',409)
-        if(thread.session)nativeBase=this.nativeBase(room)
-        if(thread.session&&this.provider.canContinue&&!this.provider.canContinue(room,thread.session,nativeBase)){
+        if(!summary&&thread.session)nativeBase=this.nativeBase(room)
+        if(!summary&&thread.session&&this.provider.canContinue&&!this.provider.canContinue(room,thread.session,nativeBase)){
           refuse('The native thread is unavailable. Fork a completed turn to continue.',409)
         }
       }
@@ -465,9 +500,9 @@ class Workspace {
         this.run('UPDATE threads SET title=? WHERE id=?',title,room)
       }
     })
-    if(kind==='ask'){
+    if(kind==='ask'||summary){
       const control=new AbortController()
-      this.running.set(room,{id,actor,control,spent:0})
+      this.running.set(room,{id,actor,control,spent:0,summary})
       void this.answer(thread,id,actor,text,quotes,control.signal,choice,nativeBase)
     }
     this.changed()
@@ -480,6 +515,25 @@ class Workspace {
     clearTimeout(run.timer)
     run.control.abort()
     this.changed()
+  }
+  async summarize(rows,onUsage,signal,model){
+    const completed=rows.filter(m=>m.status==='done')
+    const turns=this.context(completed).map((t,i)=>({...t,
+      file:completed[i].file,inherited:!!completed[i].inherited}))
+    let text,partial
+    if(this.provider.reply===demo.reply){
+      const result=demoSummary(turns)
+      text=result.reply
+      partial=result.partial
+    }else{
+      const input=summaryPrompt(turns)
+      partial=input.partial
+      const answer=await this.provider.summarize({prompt:input.prompt,onUsage,signal})
+      text=answer?.reply
+    }
+    signal.throwIfAborted()
+    if(typeof text!=='string'||!text.trim()||text.length>32000)throw new Error('Invalid study summary')
+    return {text:text.trim(),count:completed.length,partial:partial?1:0,model}
   }
   async answer(thread,id,actor,question,quotes,signal,choice,nativeBase){
     const room=thread.id
@@ -527,6 +581,17 @@ class Workspace {
     }
     try{
       const rows=this.transcript(room)
+      if(run.summary){
+        const result=await this.summarize(rows,onUsage,signal,choice.model)
+        if(!active())return
+        signal.throwIfAborted()
+        this.transaction(()=>{
+          this.run(`INSERT OR REPLACE INTO study_summaries(room,message,text,exchanges,partial,model,saved)
+            VALUES(?,?,?,?,?,?,?)`,room,id,result.text,result.count,result.partial,result.model,Date.now())
+          this.run("UPDATE messages SET status='done' WHERE id=?",id)
+        })
+        return
+      }
       const history=this.context(rows).slice(-12)
       // A new native session gets the complete selected reference once,
       // independent of the offline calculator's short rolling window.

@@ -112,6 +112,7 @@ strong,b{font-weight:600}
 .views button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;height:2px;background:currentColor;left:0;right:0;border-radius:4px}
 .numFiles,.numForks{font-size:11px;border-radius:5px;line-height:16px;padding:0 4px;background:var(--sel)}
 .numFiles:empty,.numForks:empty{display:none}
+.summaryDot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--accent)}
 .views .export{font-size:12px}
 .environment{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-size:12px;white-space:nowrap}
 .environment::before{content:'';width:6px;height:6px;background:var(--muted);border-radius:50%;flex:none}
@@ -121,6 +122,8 @@ strong,b{font-weight:600}
 .lineage button{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;color:var(--act);padding:3px}
 .log,.secondary{flex:1;min-height:0;overscroll-behavior-y:none;padding:24px max(28px,calc((100% - var(--dsh-chat-content-width))/2)) 18px;font-size:var(--type);line-height:1.68;overflow-wrap:anywhere}
 .turn+.turn{margin-top:30px}
+.turn{scroll-margin-top:20px}
+.turn:focus{outline:2px solid var(--accent);outline-offset:7px;border-radius:12px}
 .prompt{background:var(--bubble);padding:11px 16px;border-radius:19px;white-space:pre-wrap}
 .by,.branch,.by button,.branch button,.link{font-size:12px;color:var(--muted);gap:9px}
 .by time{font-size:11px}
@@ -177,6 +180,27 @@ th{color:var(--dim);font-weight:500;background:var(--side)}
 .link,.asset small button{color:var(--act);font-weight:500}
 .secondary{padding-top:26px}
 .secondary h2{font-size:19px;letter-spacing:-.4px;font-weight:600;margin:0}
+#thread-summary>.bar{align-items:flex-start}
+.summaryInfo{margin-top:3px}
+.summaryStatus:not(:empty){margin-top:18px;font-size:14px;line-height:1.6}
+.summaryStatus .quiet{margin-top:6px}
+.summaryAction{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:15px}
+.summaryAction button{font-size:13px;border-radius:22px}
+.summaryPartial{border-left:2px solid var(--accent);padding-inline:12px;margin:18px 0}
+.summaryBody:not(:empty){margin-top:22px;padding-top:22px;border-top:1px solid var(--line)}
+.summaryBody.markdown :is(h1,h2,h3,h4){margin:1.25em 0 .45em;font-size:1.1em}
+.summaryBody.markdown :first-child{margin-top:0}
+.summaryBody :is(ul,ol){margin:.5em 0}
+.summaryBody li+li{margin-top:.4em}
+.summaryBody [data-jump],.summarySources button>span:first-child{border-radius:6px;background:light-dark(#edf3ff,#273652);color:var(--act);font-size:12px;font-weight:600;line-height:20px;min-width:20px;padding-inline:5px;text-align:center;font-variant-numeric:tabular-nums}
+.summaryBody [data-jump]{vertical-align:2px}
+.summaryBody [data-jump]:hover{color:var(--panel);background:var(--act)}
+.summarySources{margin-top:24px;border-top:1px solid var(--line);padding-top:14px}
+.summarySources summary{font-size:13px;color:var(--dim);font-weight:500;padding:5px 0}
+.summarySources button{display:flex;gap:10px;width:100%;text-align:left;font-size:13px;padding:9px;line-height:1.6;color:var(--dim)}
+.summarySources button .grow{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.summarySources button strong{color:var(--ink);margin-right:4px}
+.summarySources button .ic{width:14px;height:14px}
 .projectPane{margin-bottom:30px}
 .projectPane .upload{flex:none;border-radius:22px;font-size:13px;padding:7px 14px}
 .projectHint{color:var(--dim);font-size:13px;line-height:1.55;margin:8px 0 16px}
@@ -350,11 +374,16 @@ dialog input:not([type=range]),dialog select{border-radius:10px;padding:10px 12p
   .head .shareHead{display:none}
   .head .roster .av+.av{display:none}
 }
-@container (max-width:306px){.views .environment{display:none}}
+@container (max-width:460px){.views{gap:12px}}
+@container (max-width:405px){.numFiles,.numForks{display:none}}
 @container (max-width:370px){
-  .views{gap:12px}
-  .numFiles,.numForks,.head .headSettings{display:none}
+  .head .headSettings{display:none}
   .choices button{font-size:12px;gap:2px}
+}
+@container (max-width:350px){.views .environment{display:none}}
+@container (max-width:300px){
+  .views{gap:8px;padding:0 8px}
+  .views button{font-size:12px}
 }
 @media(pointer:coarse){.compose textarea,.room .compose textarea{font-size:16px}.send{width:36px;height:36px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

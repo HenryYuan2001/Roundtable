@@ -64,6 +64,7 @@
         <section class="main" aria-label="Shared research conversation">
           <nav class="views" aria-label="Thread views">
             <button data-tab="chat" aria-pressed="true">Chat</button>
+            <button data-tab="summary" aria-pressed="false" aria-controls="thread-summary">Summary<span class="summaryDot" hidden></span></button>
             <button data-tab="files" aria-pressed="false">Files <span class="numFiles"></span></button>
             <button data-tab="forks" aria-pressed="false">Forks <span class="numForks"></span></button>
             <div class="grow"></div>
@@ -71,6 +72,27 @@
             <button class="export" data-do="transferOut" title="Export or continue in another app" aria-label="Export conversation"><span class="ic" data-i="download"></span><span>Export</span></button>
           </nav>
           <div class="secondary" hidden>
+            <section id="thread-summary" aria-labelledby="summary-heading" hidden>
+              <div class="bar">
+                <div class="grow">
+                  <h2 id="summary-heading">Thread summary</h2>
+                  <div class="summaryInfo quiet"></div>
+                </div>
+                <button data-do="copySummary" class="iconButton" aria-label="Copy summary" title="Copy summary" hidden><span class="ic" data-i="copy"></span></button>
+              </div>
+              <div class="summaryStatus" role="status"></div>
+              <div class="summaryEstimate quiet" hidden></div>
+              <div class="summaryAction" hidden>
+                <button class="primary" data-do="summary" aria-describedby="summary-cost" disabled><span class="ic" data-i="model"></span><span class="summaryLabel"></span></button>
+                <span class="quiet" id="summary-cost"></span>
+              </div>
+              <p class="summaryPartial quiet" hidden>Some exchanges were shortened or omitted. Check the original replies for details.</p>
+              <div class="summaryBody markdown"></div>
+              <details class="summarySources" hidden>
+                <summary></summary>
+                <div></div>
+              </details>
+            </section>
             <section class="projectPane" aria-label="Project files" hidden>
               <div class="bar">
                 <h2 class="grow">Project files</h2>

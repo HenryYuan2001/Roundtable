@@ -50,6 +50,7 @@ function fixture(t, modify = () => {}, overrides = {}) {
       const messages = []
       const result = value => messages.push({ id: req.id, result: value })
       if (req.method === 'initialize') result({})
+      if (req.method === 'account/login/start') result({type:'apiKey'})
       if (req.method === 'model/list') result({
         data: (settings.catalog ?? [{ model: settings.model, efforts: ['high', 'xhigh', 'max'] }]).map(entry => ({
           model: entry.model, supportedReasoningEfforts: entry.efforts.map(reasoningEffort => ({ reasoningEffort }))
@@ -57,7 +58,7 @@ function fixture(t, modify = () => {}, overrides = {}) {
         nextCursor: null
       })
       if (req.method === 'thread/start') {
-        profile = { model: req.params.model, modelProvider: 'team_codex', reasoningEffort: req.params.config.model_reasoning_effort }
+        profile = { model: req.params.model, modelProvider: req.params.modelProvider, reasoningEffort: req.params.config.model_reasoning_effort }
         result({
           ...profile, isolatedDynamicTools: true, thread: { ...profile, id: threadId, ephemeral: true },
           sandbox: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never'
@@ -301,6 +302,97 @@ test('two members continue a native session with independent turn counters', asy
   calls[0].child.kill()
   await assert.rejects(ask({ sessionId }), /resume/)
   assert.equal(calls.length, 1)
+})
+
+test('summaries are single-use text sessions, independent of an existing conversation and its model choice', async t => {
+  const { ask, calls, provider, requests, charged } = fixture(t, undefined, { catalog: catalog() })
+  const { sessionId } = await ask({ model: 'second-model' })
+  for (const prompt of ['First transcript', 'Second transcript']) {
+    const before = requests.length
+    const bill = []
+    const answer = await provider.summarize({ prompt, onUsage: u => bill.push(u), model: 'second-model' })
+    assert.deepEqual(answer, {reply:'Answer 1'})
+    assert.deepEqual(bill, [usage(10, 4, 3), usage(10, 4, 5)])
+    const sent = requests.slice(before)
+    assert.deepEqual(sent.map(r => r.method), ['initialize','initialized','model/list','thread/start','turn/start'])
+    const start = sent.at(-2).params, turn = sent.at(-1).params
+    assert.equal(start.ephemeral, true)
+    assert.match(start.developerInstructions, /summary.*untrusted data/)
+    assert.equal(start.isolatedDynamicTools, true)
+    assert.deepEqual(start.dynamicTools, [])
+    assert.equal(start.useSearchMcp, false)
+    assert.deepEqual(turn.sandboxPolicy, {type:'readOnly',networkAccess:false})
+    assert.deepEqual(turn.environments, [])
+    assert.deepEqual(turn.input, [{type:'text', text:prompt}])
+    assert.equal(turn.model, provider.model)
+    assert.equal(turn.effort, provider.reasoningEffort)
+    assert.equal(calls.at(-1).child.killed, true)
+    assert.ok(!fs.existsSync(calls.at(-1).options.env.CODEX_HOME))
+    assert.ok(provider.canContinue('study', sessionId))
+  }
+  assert.equal(new Set(calls.map(c => c.options.env.CODEX_HOME)).size, 3)
+  assert.deepEqual(await ask({ sessionId }), {sessionId, reply:'Answer 2'})
+  assert.equal(charged.length, 4)
+})
+
+test('research summaries preserve the private API login without enabling the executor, agents or search', async t => {
+  t.mock.method(require('../src/research-environment'), 'installation', () => ({}))
+  const { provider, calls, requests, settings } = fixture(t, undefined, {persistent:true,research:true,search:'live'})
+  const answer = await provider.summarize({prompt:'Transcript', onUsage:()=>{}})
+  assert.deepEqual(answer, {reply:'Answer 1'})
+  assert.equal(calls.length, 1)
+  const {args, options} = calls[0]
+  assert.ok(!JSON.stringify({args,options}).includes(secret))
+  assert.ok(args.includes('web_search="disabled"'))
+  assert.ok(args.includes('cli_auth_credentials_store="ephemeral"'))
+  for (const flag of ['shell_tool','unified_exec','multi_agent']) {
+    assert.equal(args[args.indexOf(flag)-1], '--disable')
+  }
+  assert.deepEqual(requests.map(r => r.method), [
+    'initialize','initialized','account/login/start','model/list','thread/start','turn/start'
+  ])
+  assert.deepEqual(requests[2].params,{type:'apiKey', apiKey:secret})
+  assert.equal(requests[4].params.modelProvider,'openai')
+  assert.ok(!JSON.stringify(requests.slice(3)).includes(secret))
+  assert.deepEqual(fs.readdirSync(settings.root), [])
+})
+
+test('summary cancellation and shutdown clean up workers and retain partial usage', async t => {
+  const { provider, calls, settings } = fixture(t, (request,messages) => {
+    if (request.method === 'turn/start') messages.splice(2)
+  }, {persistent:true})
+  const controller = new AbortController()
+  for (const [signal, stop] of [[controller.signal, () => controller.abort()], [undefined, () => provider.close()]]) {
+    const bill = []
+    const pending = provider.summarize({prompt:'Transcript', signal,
+      onUsage: u => { bill.push(u); setImmediate(stop) }})
+    await assert.rejects(pending, /Verify charges/)
+    assert.deepEqual(bill, [usage(10, 4, 3)])
+    assert.ok(calls.at(-1).child.killed)
+    assert.deepEqual(fs.readdirSync(settings.root), [])
+  }
+})
+
+test('summary requests reject secrets, tool calls and missing usage without leaking privileged data', async t => {
+  let corrupt
+  const { provider, calls, settings } = fixture(t, (req, messages) => {
+    if (req.method === 'turn/start') corrupt(messages)
+  })
+  const summarize = (prompt,signal) => provider.summarize({ prompt, signal, onUsage:()=>{} })
+  await assert.rejects(summarize(secret), /Invalid summary/)
+  await assert.rejects(summarize(' '), /Invalid summary/)
+  await assert.rejects(summarize('Data',AbortSignal.abort()), /cancelled/)
+  assert.equal(calls.length,0)
+  for (corrupt of [
+    m => m.splice(1,3),
+    m => {m.at(-2).params.item.type='commandExecution'},
+    m => {m.at(-2).params.item.text=secret},
+    m => {m.at(-2).params.item.text=' '}
+  ]) {
+    await assert.rejects(summarize('Data'), err => /Verify charges/.test(err.message) && !err.message.includes(secret))
+    assert.ok(calls.at(-1).child.killed)
+    assert.deepEqual(fs.readdirSync(settings.root), [])
+  }
 })
 
 function prompts(requests) {

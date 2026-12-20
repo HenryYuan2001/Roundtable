@@ -125,6 +125,8 @@ Install only the service described above on the lab host. Keep the local launche
 
 Run one Node process. Back up the private state directory with the service stopped. Google test and paid workspaces use separate files under `/var/lib/team-codex/data` named `lab-google.sqlite` and `lab-live.sqlite`. Back up the SQLite directory, adjacent `lab-live.sqlite.projects` and `lab-google.sqlite.projects` directories when present, and the native studies tree as one consistent set. Only the agent's temporary work volume can be discarded. Restarts end browser logins and running processes. Persistent conversations resume on the next question. If the native checkpoint no longer matches the stored history, inspect the interrupted work and billing before continuing from a verified fork.
 
+The first start on version 1.1 adds a table for shared study summaries to the existing SQLite database. Back up the state directory before upgrading. Each explicit summary generation runs a fresh, tool-free Codex session with the lab default model and effort. It uses the same concurrency limits, reservations, accounting and failure policy as questions. Reading the saved version requires no model request. The operator's incomplete turn count includes failed, stopped and interrupted summary attempts.
+
 The displayed estimate accumulates across restarts. It has no automatic monthly reset. If a run lacks usage information, the service pauses new paid requests. To inspect the ledger offline, use the installed tool with the absolute data directory.
 
 ```sh

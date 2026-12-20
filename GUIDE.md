@@ -52,7 +52,17 @@ The demo calculator handles one added edge on an unweighted undirected cycle of 
 
 ## Reading and sharing results
 
-Use **Chat**, **Files** and **Forks** to switch views. **Export** lets you choose completed exchanges to copy or download. Lab discussion stays separate unless someone explicitly quotes it in a question. Replies support Markdown, tables, code and math. Use **Appearance** for the theme, type size and reading width. Drag the panel dividers to resize the workspace. Appearance settings stay in the current browser.
+Use **Chat**, **Summary**, **Files** and **Forks** to switch views. **Export** lets you choose completed exchanges to copy or download. Lab discussion stays separate unless someone explicitly quotes it in a question. Replies support Markdown, tables, code and math. Use **Appearance** for the theme, type size and reading width. Drag the panel dividers to resize the workspace. Appearance settings stay in the current browser.
+
+## Catch up with Summary
+
+1. Open **Summary** beside **Chat**. Any member can select **Generate summary** once the study has a completed exchange. Everyone sees the same saved version, including colleagues who sign in later.
+2. Review the research goal, what each member asked, what the assistant reported and any open questions. Click a numbered reference or expand **Source exchanges** to check the original evidence. Verify important claims before relying on them. **Copy summary** copies the text.
+3. After a new answer, choose **Update summary** to include it. The last successful version stays readable during the update and survives a failed attempt. A fork has its own summary, including the exchanges inherited at the fork point.
+
+Only completed questions, their replies, member names, explicitly quoted messages and associated labels such as filenames enter the summary. Drafts, unquoted discussion, file contents outside the conversation, tool logs and incomplete replies stay out. An import is attributed to the member who shared it. Long conversations can require excerpts or selected exchanges. A notice flags partial coverage.
+
+Opening **Summary** is free. In a live workspace, generating or updating it uses the lab's default model and reasoning effort in an isolated Codex session without tools. The tab shows estimated usage for the latest attempt as the server receives token counts. Charges count toward the requester, the study and the lab budget. The run occupies the study's model slot, so you can draft a question or discuss it while you wait. The summary stays separate from the research conversation. The local demo and offline Google pilot use a brief digest of up to five exchanges and make no paid requests.
 
 ## Work with project files
 
@@ -166,4 +176,4 @@ The research worker runs in a separate Linux sandbox with no external network ac
 
 Run `node --test` with Node.js 24. Tests use temporary local servers, SQLite and simulated authentication and model traffic. They cover multiple members, fork history, billing attribution, invitation removal, restart recovery and independent verification of every sample table. Use synthetic examples in contributions and keep lab data out of the repository.
 
-The project's own source uses the [MIT license](LICENSE). The [Google sign-in button](src/google-sign-in.png) comes from Google's official asset bundle and is subject to [Google's branding guidelines](https://developers.google.com/identity/branding-guidelines). See the [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md) for the interface adaptations and bundled code.
+Roundtable 1.1 uses the [MIT + NO CLAUDE License](LICENSE) for its own work. See [license scope and earlier versions](README.md#license-and-credits). The [Google sign-in button](src/google-sign-in.png) comes from Google's official asset bundle and is subject to [Google's branding guidelines](https://developers.google.com/identity/branding-guidelines). See the [third-party notices](THIRD_PARTY.md) and [browser library licenses](src/vendor/LICENSES.md) for the interface adaptations and bundled code.

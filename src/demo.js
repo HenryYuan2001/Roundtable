@@ -216,6 +216,7 @@ for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
 })
 function waitReason(r){
   if(!r||state.policy.paused||state.policy.reached)return ''
+  if(r.summary?.status==='running')return 'Summarizing this thread. You can send your draft when the summary is ready.'
   const active=r.turns.at(-1)
   if(active?.status==='running'){
     const who=active.actor===state.actor?'you':name(active.actor)
@@ -238,7 +239,9 @@ function controls(){
   q('.upload').disabled=!ready||!project?.data||!!room()?.busy||!!project?.uploading
   all('[data-do="new"],[data-do="import"],[data-do="transferOut"]').forEach(b=>b.disabled=!ready||creating)
   q('[data-do="post"]').disabled=!ready||pending.has('post'+cur)||!say.value.trim()
-  q('[data-do="ask"]').disabled=!ready||blocked||!!reason||pending.has('ask'+cur)||(!qa.value.trim()&&!draft().refs.length)
+  const unavailable=!ready||blocked||!!reason||!!room()?.busy||pending.has('summary'+cur)||pending.has('ask'+cur)
+  q('[data-do="ask"]').disabled=unavailable||(!qa.value.trim()&&!draft().refs.length)
+  q('[data-do="summary"]').disabled=unavailable
   polish()
 }
 function reference(){
@@ -512,6 +515,98 @@ upload.addEventListener('change',async()=>{
     controls()
   }
 })
+// Link citations only in rendered prose. Source IDs come from completed turns
+// in display order, never from model output, a URL or an unfinished run.
+function linkSummarySources(body,turns){
+  const walk=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
+  const nodes=[]
+  while(walk.nextNode()){
+    const n=walk.currentNode
+    if(n.data.includes('[')&&!n.parentElement.closest('pre,code,math'))nodes.push(n)
+  }
+  for(const n of nodes){
+    const parts=[]
+    let start=0
+    for(const m of n.data.matchAll(/\[([1-9]\d{0,6})\]/g)){
+      const source=turns[Number(m[1])-1]
+      if(!source)continue
+      const b=document.createElement('button')
+      b.dataset.jump=source.id
+      b.textContent=m[1]
+      b.title='See exchange '+m[1]+' · '+name(source.actor)
+      b.setAttribute('aria-label',b.title)
+      parts.push(n.data.slice(start,m.index),b)
+      start=m.index+m[0].length
+    }
+    if(parts.length)n.replaceWith(...parts,n.data.slice(start))
+  }
+}
+function summaryView(r){
+  const s=r.summary
+  const running=s?.status==='running',stale=s?.status==='stale'
+  const button=q('[data-tab="summary"]')
+  button.title=running?'Summary in progress':stale?'New replies since the last summary':'Thread summary'
+  q('.summaryDot').hidden=!stale&&!running
+  q('#thread-summary').hidden=tab!=='summary'
+  if(tab!=='summary')return
+  const done=r.turns.filter(t=>t.status==='done')
+  const saved=!!s?.text,demo=state.mode==='demo-only'
+  const count=saved?s.count:done.length
+  const exchanges=n=>n+(n===1?' exchange':' exchanges')
+  const info=[exchanges(count)]
+  if(saved){
+    info.push(modelName(s.model||state.mode))
+    if(s.by)info.push('Requested by '+name(s.by))
+    if(s.stamp)info.push(new Date(s.stamp).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'}))
+  }
+  setText(q('.summaryInfo'),info.join(' · '))
+  q('[data-do="copySummary"]').hidden=!saved
+  q('.summaryPartial').hidden=!s?.partial
+  const failure={failed:'The summary could not be completed.',stopped:'Summary stopped.',interrupted:'Summary interrupted by a server restart.'}[s?.status]
+  const meter=q('.summaryEstimate')
+  meter.hidden=!Number.isFinite(s?.attemptUsd)
+  if(!meter.hidden){
+    const label=running?'Current run':failure?'Last attempt':'Summary'
+    setText(meter,label+' estimate · $'+s.attemptUsd.toFixed(4))
+  }
+  const generate=done.length>0&&!running&&(!saved||stale||failure)
+  q('.summaryAction').hidden=!generate
+  setText(q('.summaryLabel'),failure?'Try again':saved?'Update summary':'Generate summary')
+  setText(q('#summary-cost'),demo?'Local demo · No API charges':
+    modelName(state.mode)+' · Uses the lab API budget')
+  let message=''
+  if(running){
+    const stop=s.actor===state.actor?'<button class="link" data-stop="'+s.id+'">Stop</button>':''
+    message='<div class="running"><div class="recent">Summarizing for '+esc(name(s.actor))+'…'+stop+'</div></div>'
+  }else if(!done.length){
+    message='You can generate a summary after the first reply. <button class="link" data-do="openChat">Open chat</button>'
+  }else if(generate){
+    const extra=done.length-count
+    if(failure)message=failure+(saved?' The previous version is shown below.':'')
+    else if(saved)message=exchanges(extra)+' since the last summary.'
+    else message='Catch up on what lab members asked and how '+(demo?'the demo':'Codex')+' responded. Everyone in the lab can read the result. Only completed exchanges and their quotes are included.'
+    if(!state.policy.paused&&!state.policy.reached&&waitReason(r)){
+      message+='<div class="quiet">'+(r.busy?'Wait for the current reply to finish.':'Wait for a lab run or budget to become available.')+'</div>'
+    }
+  }
+  markup(q('.summaryStatus'),message)
+  const body=q('.summaryBody'),sources=q('.summarySources')
+  // Repeated presence and meter updates must not disrupt reading or selection.
+  const key=[cur,count,s?.stamp].join('/')
+  if(body.summaryKey===key)return
+  body.summaryKey=key
+  body.innerHTML=saved?(window.renderResearchReply?window.renderResearchReply(s.text):esc(s.text)):''
+  const covered=done.slice(0,count)
+  if(saved)linkSummarySources(body,covered)
+  sources.hidden=!count
+  sources.open=!saved
+  setText(sources.querySelector('summary'),'Source exchanges ('+count+')')
+  sources.querySelector('div').innerHTML=covered.map((t,i)=>{
+    const excerpt=(t.body||t.quotes[0]?.body||'').slice(0,160).toWellFormed()
+    return '<button data-jump="'+t.id+'"><span>'+(i+1)+'</span><span class="grow"><strong>'+
+      (t.source?'Shared by ':'')+esc(name(t.actor))+'</strong> '+esc(excerpt)+'</span>'+ico('open')+'</button>'
+  }).join('')
+}
 function secondary(){
   if(!room())return
   const r=room(),assets=r.turns.filter(m=>m.file)
@@ -524,7 +619,9 @@ function secondary(){
   const other=q('.secondary')
   other.hidden=tab==='chat'
   q('.main').classList.toggle('browsing',!other.hidden)
-  if(other.hidden)return
+  summaryView(r)
+  q('.sideItems').hidden=tab==='summary'
+  if(other.hidden||tab==='summary')return polish()
   const isFile=tab==='files'
   const items=isFile?assets.map(a=>'<section class="asset">'+attachment(a)+'<small>'+esc(name(a.actor))+' · '+time(a.stamp)+' · <button data-jump="'+a.id+'">Go to turn</button></small></section>').join(''):
     related.map(t=>'<button class="relative" data-room="'+t.id+'">'+ico('fork')+'<span>'+esc(t.title)+'<small>'+(t.id===r.parent?'Original':'Fork')+' · '+esc(name(t.author))+'</small></span>'+ico('open')+'</button>').join('')
@@ -918,6 +1015,18 @@ async function click(ev){
     }catch{window.prompt('Copy the link for members of this lab',link.href)}
   }
   if(a.tab&&state)showTab(a.tab)
+  if(a.do==='openChat')showTab('chat')
+  if(a.do==='summary'&&!b.disabled){
+    const lock='summary'+cur
+    pending.add(lock)
+    controls()
+    try{await action({kind:'summary',room:cur})}
+    finally{pending.delete(lock);controls()}
+  }
+  if(a.do==='copySummary'&&room()?.summary?.text){
+    await navigator.clipboard.writeText(room().summary.text)
+    toast('Summary copied')
+  }
   if(a.do==='latest')log.scrollTop=log.scrollHeight
   if(a.do==='import'&&room()){
     if(start.open)start.close()
@@ -926,7 +1035,13 @@ async function click(ev){
   if(a.do==='transferOut'&&room())transfer.open(room(),name(state.actor),state.mode,name)
   if(a.jump){
     showTab('chat')
-    q('[data-turn="'+a.jump+'"]')?.scrollIntoView({block:'center'})
+    const targetTurn=q('[data-turn="'+a.jump+'"]')
+    if(targetTurn){
+      targetTurn.tabIndex=-1
+      focus(targetTurn)
+      targetTurn.scrollIntoView({block:'start'})
+      latest()
+    }
   }
   if(a.copy||a.prompt){
     const m=room().turns.find(t=>t.id===(a.copy||a.prompt))

@@ -39,6 +39,8 @@ for (const input of Object.keys(output.inputs)) {
 
 const read = file => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trimEnd()
 const notices = ['Team Codex MCP bridge', read(path.resolve(__dirname, '../LICENSE')),
+  'Earlier Roundtable 1.0 code retains its original notice. New contributions use the terms above.',
+  read(path.resolve(__dirname, '../docs/Roundtable-1.0-MIT.txt')),
   'Third-party packages bundled in bridge.cjs']
 for (const id of [...packages].sort()) {
   const root = path.resolve(__dirname, id)
